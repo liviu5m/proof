@@ -19,14 +19,22 @@ import {
   CheckCircle2,
   PlayCircle,
   DollarSign,
+  Download,
 } from "lucide-react";
 import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
-import { getRuns, getRunCost } from "@/api/run";
+import { exportRun, getRuns, getRunCost } from "@/api/run";
 import { PromptVersionSummary, Result, Run, TokenUsage } from "@/types";
 import Loader from "@/components/Loader";
 import { format, parseISO } from "date-fns";
 import { toast } from "sonner";
+
+function formatScorerWeights(weights?: Run["scorer_weights"]) {
+  if (!weights) return "Defaults";
+  return `rule ${Math.round(weights.rule * 100)}% · LLM ${Math.round(
+    weights.llm * 100,
+  )}% · semantic ${Math.round(weights.semantic * 100)}%`;
+}
 
 function PromptVersionBadge({
   version,
@@ -70,6 +78,25 @@ async function fetchAllCosts(
 
 export default function RunsPage() {
   const [selectedRun, setSelectedRun] = useState<Run | null>(null);
+  const [exporting, setExporting] = useState<"csv" | "json" | null>(null);
+
+  const handleExport = async (format: "csv" | "json") => {
+    if (!selectedRun) return;
+    setExporting(format);
+    try {
+      const blob = await exportRun(selectedRun.id, format);
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = `run-${selectedRun.id}-results.${format}`;
+      link.click();
+      URL.revokeObjectURL(url);
+    } catch {
+      toast.error("Export failed");
+    } finally {
+      setExporting(null);
+    }
+  };
 
   const {
     data: runs,
@@ -235,7 +262,7 @@ export default function RunsPage() {
                       <TableCell className="font-mono text-xs">
                         {!cost ? (
                           <span className="text-slate-500">—</span>
-                        ) : cost.cost_usd === null ? (
+                        ) : cost.cost_usd == null ? (
                           <span className="text-slate-500">n/a</span>
                         ) : (
                           <span className="flex items-center gap-1 text-lime-400">
@@ -326,10 +353,18 @@ export default function RunsPage() {
                       <PromptVersionBadge version={selectedRun.prompt_version} />
                     </div>
                     <div>
+                      <span className="text-slate-400 block">
+                        Scorer weights:
+                      </span>
+                      <span className="font-mono text-xs text-slate-300">
+                        {formatScorerWeights(selectedRun.scorer_weights)}
+                      </span>
+                    </div>
+                    <div>
                       <span className="text-slate-400 block">Cost:</span>
                       {!cost ? (
                         <span className="text-slate-500">—</span>
-                      ) : cost.cost_usd === null ? (
+                      ) : cost.cost_usd == null ? (
                         <span className="text-slate-500">n/a</span>
                       ) : (
                         <span className="flex items-center gap-1 text-lime-400">
@@ -390,7 +425,25 @@ export default function RunsPage() {
                 ))}
               </div>
 
-              <div className="pt-4 flex justify-end">
+              <div className="flex flex-wrap justify-end gap-2 pt-4">
+                <Button
+                  variant="outline"
+                  onClick={() => handleExport("csv")}
+                  disabled={exporting !== null}
+                  className="gap-2 border-slate-700 bg-transparent text-slate-200 hover:bg-slate-800 hover:text-white cursor-pointer"
+                >
+                  <Download className="h-4 w-4" />
+                  {exporting === "csv" ? "Exporting..." : "Export CSV"}
+                </Button>
+                <Button
+                  variant="outline"
+                  onClick={() => handleExport("json")}
+                  disabled={exporting !== null}
+                  className="gap-2 border-slate-700 bg-transparent text-slate-200 hover:bg-slate-800 hover:text-white cursor-pointer"
+                >
+                  <Download className="h-4 w-4" />
+                  {exporting === "json" ? "Exporting..." : "Export JSON"}
+                </Button>
                 <Button
                   onClick={() => setSelectedRun(null)}
                   className="bg-slate-800 hover:bg-slate-700 text-slate-200 cursor-pointer"

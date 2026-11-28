@@ -356,3 +356,14 @@ def registry_out(session: SessionDep, registry: PromptRegistry) -> dict:
         "created_at": registry.created_at,
         "updated_at": registry.updated_at,
     }
+
+def get_current_user_ws(websocket) -> int | None:
+    jwt_cookie = websocket.cookies.get("jwt")
+    if not jwt_cookie:
+        return None
+ 
+    payload = decodeToken(jwt_cookie)
+    if not payload:
+        return None
+ 
+    return payload.get("id")

@@ -34,7 +34,6 @@ class Datasets(SQLModel, table=True):
     item_count: int = Field(nullable=False, default=0)
     hash: str = Field(nullable=False)
     user_id: int = Field(foreign_key="users.id", nullable=False)
-    # Default scorer weights for runs on this dataset; null means system defaults.
     scorer_weights: dict | None = Field(
         default=None, sa_column=Column(JSON, nullable=True)
     )
@@ -52,7 +51,6 @@ class Runs(SQLModel, table=True):
     provider: str = Field(default="google", nullable=False)
     provider_judge: str = Field(default="google", nullable=False)
     system_prompt: str = Field(nullable=False)
-    # Snapshot of the resolved scorer weights used for this run.
     scorer_weights: dict | None = Field(
         default=None, sa_column=Column(JSON, nullable=True)
     )

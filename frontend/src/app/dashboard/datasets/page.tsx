@@ -19,7 +19,7 @@ import {
 } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
 import { formatDate } from "@/libs/utils";
-import { Upload, Search, Filter, Eye, Download, Trash } from "lucide-react";
+import { Upload, Search, Filter, Eye, Download, Trash, SlidersHorizontal } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useMutation, useQuery } from "@tanstack/react-query";
@@ -29,9 +29,10 @@ import {
   getDatasets,
   downloadDataset,
   deleteDataset,
+  updateDatasetScorerWeights,
 } from "@/api/datasets";
 import { useState } from "react";
-import { Dataset } from "@/types";
+import { Dataset, ScorerWeights } from "@/types";
 import Loader from "@/components/Loader";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -43,6 +44,12 @@ export default function DatasetsPage() {
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [datasetName, setDatasetName] = useState("");
   const [viewingDataset, setViewingDataset] = useState<Dataset | null>(null);
+  const [weightsTarget, setWeightsTarget] = useState<Dataset | null>(null);
+  const [weightsDraft, setWeightsDraft] = useState<ScorerWeights>({
+    rule: 0.3,
+    llm: 0.4,
+    semantic: 0.3,
+  });
   const fileInputRef = React.useRef<HTMLInputElement>(null);
   const queryClient = useQueryClient();
 
@@ -74,6 +81,21 @@ export default function DatasetsPage() {
     },
     onError: (error: any) => {
       toast.error(error?.response?.data?.error || "Failed to delete dataset");
+    },
+  });
+
+  const { mutate: saveWeights, isPending: isSavingWeights } = useMutation({
+    mutationFn: ({ id, weights }: { id: number; weights: ScorerWeights }) =>
+      updateDatasetScorerWeights(id, weights),
+    onSuccess: () => {
+      toast.success("Scorer weights saved");
+      setWeightsTarget(null);
+      queryClient.invalidateQueries({ queryKey: ["datasets"] });
+    },
+    onError: (error: any) => {
+      toast.error(
+        error?.response?.data?.error || "Failed to save scorer weights",
+      );
     },
   });
 
@@ -249,6 +271,24 @@ export default function DatasetsPage() {
                           <Button
                             variant="ghost"
                             size="icon"
+                            onClick={() => {
+                              setWeightsDraft(
+                                dataset.scorer_weights ?? {
+                                  rule: 0.3,
+                                  llm: 0.4,
+                                  semantic: 0.3,
+                                },
+                              );
+                              setWeightsTarget(dataset);
+                            }}
+                            className="h-8 w-8 text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
+                            title="Scorer weights"
+                          >
+                            <SlidersHorizontal className="h-4 w-4" />
+                          </Button>
+                          <Button
+                            variant="ghost"
+                            size="icon"
                             onClick={async () => {
                               const result = await Swal.fire({
                                 title: "Are you sure?",
@@ -327,6 +367,96 @@ export default function DatasetsPage() {
                   className="bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700 hover:text-white cursor-pointer"
                 >
                   Close
+                </Button>
+              </div>
+            </CardContent>
+          </Card>
+        </div>
+      )}
+
+      {weightsTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm animate-in fade-in-0 duration-200">
+          <Card className="w-full max-w-md mx-4 bg-slate-900 border-slate-800 shadow-2xl">
+            <CardHeader>
+              <CardTitle className="text-xl font-semibold text-white">
+                Scorer weights: {weightsTarget.name}
+              </CardTitle>
+              <CardDescription className="text-slate-400">
+                Default blend for runs on this dataset. A run can still override
+                it.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="space-y-4">
+                {(
+                  [
+                    ["Rule-based", "rule"],
+                    ["LLM judge", "llm"],
+                    ["Semantic", "semantic"],
+                  ] as const
+                ).map(([label, key]) => (
+                  <div key={key} className="flex items-center gap-3">
+                    <span className="w-24 text-sm text-slate-300">
+                      {label}
+                    </span>
+                    <input
+                      type="range"
+                      min="0"
+                      max="1"
+                      step="0.05"
+                      value={weightsDraft[key]}
+                      onChange={(e) =>
+                        setWeightsDraft((draft) => ({
+                          ...draft,
+                          [key]: parseFloat(e.target.value),
+                        }))
+                      }
+                      className="h-2 flex-1 cursor-pointer appearance-none rounded-lg bg-slate-800 accent-lime-500"
+                      aria-label={`${label} weight`}
+                    />
+                    <span className="w-10 text-right font-mono text-sm text-lime-400">
+                      {(weightsDraft[key] * 100).toFixed(0)}%
+                    </span>
+                  </div>
+                ))}
+                <div className="flex justify-between border-t border-slate-800 pt-2 text-sm">
+                  <span className="text-slate-400">Total</span>
+                  <span className="font-mono text-lime-400">
+                    {(
+                      (weightsDraft.rule +
+                        weightsDraft.llm +
+                        weightsDraft.semantic) *
+                      100
+                    ).toFixed(0)}
+                    %
+                  </span>
+                </div>
+              </div>
+              <div className="flex justify-end gap-3 pt-2">
+                <Button
+                  variant="outline"
+                  onClick={() => setWeightsTarget(null)}
+                  className="bg-transparent border-slate-700 text-slate-300 hover:bg-slate-800 hover:text-white cursor-pointer"
+                >
+                  Cancel
+                </Button>
+                <Button
+                  onClick={() =>
+                    saveWeights({
+                      id: weightsTarget.id,
+                      weights: weightsDraft,
+                    })
+                  }
+                  disabled={
+                    isSavingWeights ||
+                    weightsDraft.rule +
+                      weightsDraft.llm +
+                      weightsDraft.semantic <=
+                      0
+                  }
+                  className="bg-lime-500 hover:bg-lime-400 text-slate-950 font-semibold cursor-pointer"
+                >
+                  {isSavingWeights ? "Saving..." : "Save weights"}
                 </Button>
               </div>
             </CardContent>

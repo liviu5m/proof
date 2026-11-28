@@ -12,6 +12,7 @@ import { toast } from "sonner";
 import { AxiosError } from "axios";
 import {
   LayoutDashboard,
+  BarChart3,
   Database,
   PlayCircle,
   GitCompare,
@@ -23,6 +24,7 @@ import {
 } from "lucide-react";
 
 const navigation = [
+  { name: "Overview", href: "/dashboard", icon: BarChart3 },
   { name: "Runs", href: "/dashboard/runs", icon: LayoutDashboard },
   { name: "Datasets", href: "/dashboard/datasets", icon: Database },
   { name: "New Evaluation", href: "/dashboard/evaluate", icon: PlayCircle },

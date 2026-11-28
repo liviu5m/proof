@@ -92,4 +92,53 @@ describe("ComparePage", () => {
       expect(screen.getAllByRole("button").length).toBeGreaterThan(0)
     );
   });
+
+  it("shows the regression banner and deltas from the compare endpoint", async () => {
+    const comparison = {
+      run_a: { ...mockRuns[0], avg_score: 4.2, cost_usd: 0.2, unpriced: false },
+      run_b: { ...mockRuns[1], avg_score: 3.5, cost_usd: 0.3, unpriced: false },
+      same_dataset: true,
+      metrics: {
+        pass_rate_a: 80,
+        pass_rate_b: 50,
+        pass_rate_delta: -30,
+        scored_a: 5,
+        scored_b: 5,
+        failures_a: 0,
+        failures_b: 1,
+        score_delta: -0.7,
+        cost_delta: 0.1,
+      },
+      regression: { regressed: true, delta: -0.7, threshold: 0.5 },
+      rows: [
+        {
+          idx: 0,
+          question: "What is 2+2?",
+          expected: "4",
+          response_a: "4",
+          response_b: "five",
+          reason_a: "ok",
+          reason_b: "wrong",
+          score_a: 4,
+          score_b: 3,
+          score_delta: -1,
+          status: "regressed",
+          response_diff: "--- run #1\n+++ run #2\n-4\n+five\n",
+        },
+      ],
+    };
+    mockGet.mockImplementation((url: string) =>
+      Promise.resolve({
+        data: url.includes("/compare") ? comparison : mockRuns,
+      }),
+    );
+
+    render(<ComparePage />);
+
+    await waitFor(() =>
+      expect(screen.getByText(/Regression vs baseline/i)).toBeInTheDocument(),
+    );
+    expect(screen.getByText(/-0.70 vs baseline/)).toBeInTheDocument();
+    expect(screen.getByText("+five")).toBeInTheDocument();
+  });
 });

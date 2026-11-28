@@ -17,6 +17,7 @@ from src.routes.prompts import router as promptsRouter
 from src.routes.provider_credentials import router as providerCredentialsRouter
 from src.routes.runs import router as runsRouter
 from src.routes.user import router as userRouter
+from src.routes.ws import router as wsRouter 
 
 load_dotenv()
 
@@ -142,38 +143,65 @@ app.include_router(runsRouter)
 app.include_router(providerCredentialsRouter)
 app.include_router(modelsRouter)
 app.include_router(promptsRouter)
+app.include_router(wsRouter)
 
 
 @app.get("/")
 def root():
     return "Hello World"
 
-
 @app.get("/healthz")
 def healthz():
-    return {
-        "status": "ok",
-        "version": "0.1.0",
-        "services": {
-            "db": bool(settings.DATABASE_URL),
-            "llm": bool(settings.GEMINI_API_KEY),
-            "storage": bool(
-                settings.SUPABASE_URL and settings.SUPABASE_SERVICE_ROLE_KEY
-            ),
-        },
-    }
+    """Liveness probe: confirms application process is running."""
+    return {"status": "ok", "version": "0.1.0"}
 
 
 @app.get("/readyz")
 def readyz():
+    """Readiness probe: verifies DB, storage, and LLM provider reachability."""
+    checks = {
+        "db": False,
+        "storage": False,
+        "llm": False,
+    }
+
+    try:
+        checks["db"] = check_db_connection()
+    except Exception:
+        checks["db"] = False
+
+    try:
+        if settings.SUPABASE_URL and settings.SUPABASE_SERVICE_ROLE_KEY:
+            supabase.storage.list_buckets()
+            checks["storage"] = True
+        else:
+            checks["storage"] = False
+    except Exception:
+        checks["storage"] = False
+
+    try:
+        if settings.GEMINI_API_KEY:
+            provider = get_llm_provider("google")
+            checks["llm"] = bool(provider and provider.config.api_key)
+        else:
+            checks["llm"] = False
+    except Exception:
+        checks["llm"] = False
+
+    all_ready = all(checks.values())
+
+    if not all_ready:
+        return JSONResponse(
+            status_code=503,
+            content={
+                "status": "not_ready",
+                "version": "0.1.0",
+                "services": checks,
+            },
+        )
+
     return {
         "status": "ready",
         "version": "0.1.0",
-        "services": {
-            "db": bool(settings.DATABASE_URL),
-            "llm": bool(settings.GEMINI_API_KEY),
-            "storage": bool(
-                settings.SUPABASE_URL and settings.SUPABASE_SERVICE_ROLE_KEY
-            ),
-        },
+        "services": checks,
     }

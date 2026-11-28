@@ -3,6 +3,9 @@ from typing import Any
 
 from src.llm import LLMProvider
 
+from routes.ws import send_to_user
+
+
 MAX_CONCURRENCY = 5
 REQUEST_TIMEOUT = 60
 
@@ -21,7 +24,7 @@ def _build_prompt(prompt: str, q: dict) -> str:
 
 
 async def run_single(
-    q, prompt, model, provider: LLMProvider, sem: asyncio.Semaphore | None = None
+    i, run_id, user_id, total_items, q, prompt, model, provider: LLMProvider, sem: asyncio.Semaphore | None = None
 ):
     full_prompt = _build_prompt(prompt, q)
     print("RUNNING --------------------------------------")
@@ -66,7 +69,12 @@ async def run_single(
             "error": error_msg,
             "code": "empty_response",
         }
-
+    data = {
+        "item": i+1,
+        "status": "running",
+        "total": total_items
+    }
+    await send_to_user(user_id=user_id, data=data)
     print(f"Q: {q['input']}")
     print(f"A: {text}\n")
     return {
@@ -97,9 +105,9 @@ async def run_single(
     }
 
 
-async def run_tests(questions, prompt, model, provider: LLMProvider):
+async def run_tests(questions, prompt, model, provider: LLMProvider, run_id, user_id):
     sem = asyncio.Semaphore(MAX_CONCURRENCY)
-    tasks = [run_single(q, prompt, model, provider, sem) for q in questions]
+    tasks = [run_single(i,run_id, user_id, len(questions), q, prompt, model, provider, sem) for i,q in enumerate(questions)]
     results = await asyncio.gather(*tasks, return_exceptions=True)
 
     normalized: list[dict[str, Any]] = []

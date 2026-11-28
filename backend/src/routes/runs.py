@@ -171,7 +171,6 @@ async def createRun(
 
     clean_system_prompt = resolve_system_prompt(session, user, payload)
     clean_judge_model = sanitize_text(payload.judge_model, max_length=100)
-    # Per-request weights override the dataset default; null means system defaults.
     scorer_weights = validate_scorer_weights(
         payload.scorer_weights
     ) or validate_scorer_weights(dataset.scorer_weights)
@@ -190,17 +189,7 @@ async def createRun(
         ollama_base_url=payload.ollama_base_url_judge,
         model=payload.judge_model,
     )
-    try:
-        rows_as_dicts = [r.model_dump() for r in valid_rows]
-        data = await run_tests(
-            rows_as_dicts, clean_system_prompt, payload.model, provider
-        )
-        scores = await judge_questions(
-            data, clean_judge_model, provider_judge, scorer_weights
-        )
-    finally:
-        await release_concurrent_run(user.id)
-    avg_score = sum(s["score"] for s in scores) / len(scores) if scores else 0.0
+
     run = Runs(
         dataset_id=payload.dataset_id,
         model=payload.model,
@@ -210,10 +199,27 @@ async def createRun(
         scorer_weights=scorer_weights,
         prompt_version_id=payload.prompt_version_id,
         judge_model=clean_judge_model,
-        avg_score=avg_score,
-        total=len(data),
-        status="Completed",
+        avg_score=0,
+        total=0,
     )
+
+    session.add(run)
+    session.commit()
+    session.refresh(run)
+    try:
+        rows_as_dicts = [r.model_dump() for r in valid_rows]
+        data = await run_tests(
+            rows_as_dicts, clean_system_prompt, payload.model, provider, run.id, user.id
+        )
+        scores = await judge_questions(
+            data, clean_judge_model, provider_judge, scorer_weights
+        )
+    finally:
+        await release_concurrent_run(user.id)
+    avg_score = sum(s["score"] for s in scores) / len(scores) if scores else 0.0
+    run.status = "Completed"
+    run.avg_score = avg_score
+    run.total = len(data)
     session.add(run)
     session.commit()
     session.refresh(run)

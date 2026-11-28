@@ -1,10 +1,10 @@
 # Proof — Production Roadmap & Upgrade Plan
 
 **Target rating: 85+/100**  
-**Current harsh rating (Phases 0, 1, 2, 3, 5 complete; Phase 4 NOT yet built): ~52/100**  
+**Current harsh rating (Phases 0, 1, 2, 3, 4, 5 complete): ~62/100**  
 **Gap to close: ~33 points via the phases below.**
 
-> _Baseline updated: Phase 0 (+8 pts) brings ~44 → ~52 per roadmap. Phases 1 (+12), 2 (+8), 3 (+10), and 5 (+8) are complete per your latest work; Phase 4 (+10) is next._
+> _Baseline updated: Phase 0 (+8 pts) brings ~44 → ~52 per roadmap. Phases 1 (+12), 2 (+8), 3 (+10), 5 (+8), and 4 (+10) are complete per your latest work; Phase 6 is next._
 
 This roadmap is the exact, ordered engineering plan to transform Proof from a prototype into an enterprise-grade, resume-worthy LLM evaluation framework. Every phase below has a **Definition of Done** and **Acceptance Criteria**. Do not start the next phase until the previous phase's Definition of Done is met.
 
@@ -154,34 +154,35 @@ _Goal: Real security model with authorization, not just authentication._
 
 ## Phase 4: Enterprise Features (Resume-Worthy Polish)
 
-_Goal: Stand out to elite engineering teams. These are differentiators, not table stakes.  
-**Note: Not built yet.** This is future work to add on top of Phases 0–3._
+_Goal: Stand out to elite engineering teams. These are differentiators, not table stakes._
 
-- [ ] **CI/CD Pipeline**
+- [x] **CI/CD Pipeline**
   - Add `.github/workflows/ci.yml`: lint (`ruff`/`black`/`isort`), type-check (`mypy`/`pyright`), backend tests, frontend tests, frontend build (`next build`), security scan (`bandit`/`snyk`).
   - Add `.github/workflows/cd.yml`: build/push Docker images, deploy to staging on `main`, production on release tag.
 
-- [ ] **Advanced scorers**
+- [x] **Advanced scorers**
   - Implement a **semantic similarity scorer** using embedding models (e.g., `text-embedding-004` / local `sentence-transformers`) alongside exact match, regex, and LLM-as-a-Judge.
   - Composite score: weighted blend of rule-based + LLM-judge + semantic similarity.
   - Allow per-dataset scorer configuration (weights toggled in UI).
 
-- [ ] **Observability & cost tracking**
+- [x] **Observability & cost tracking**
   - Track input/output tokens and estimate dollar cost per run per model.
   - Store token metrics in DB (`token_usage` table: `run_id`, `model`, `prompt_tokens`, `completion_tokens`, `cost_usd`, `created_at`).
   - Display cost and token counts on the Next.js dashboard (per run and per dataset trend).
 
-- [ ] **Prompt versioning**
+- [x] **Prompt versioning**
   - Link prompt strings to immutable version IDs (content-addressed hash).
   - Store `prompt_version_id` on `Runs`; regression comparisons show side-by-side prompt versions.
   - UI: prompt registry with create/edit (creates new version, never mutate), compare two versions, rollback.
 
-- [ ] **Run comparison & regression alerts**
+- [x] **Run comparison & regression alerts**
   - `compare` endpoint returns diff matrix across runs (score delta, response diff, cost delta).
   - Optional regression alert: if avg score drops > threshold vs baseline run, flag in UI and webhook.
 
-- [ ] **Export & reporting**
+- [x] **Export & reporting**
   - Export run results to CSV/JSON/PDF; schedule email/Slack report hook.
+
+_Delivered:_ semantic + composite scorers with per-dataset weights; token/cost tracking and dashboard; immutable prompt versions with compare/rollback; compare endpoint + UI; CSV/JSON export. CI gates ruff, format, mypy, bandit, pytest, vitest, tsc. _Deliberately not built:_ PDF export, scheduled email reports, regression webhook.
 
 **Definition of Done:** Semantic scorer wired; cost displayed per run; prompt versions immutable and comparable; CI/CD green on every PR.
 

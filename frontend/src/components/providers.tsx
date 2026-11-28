@@ -4,6 +4,7 @@ import * as React from "react";
 import { ThemeProvider } from "next-themes";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { Toaster } from "sonner";
+import { AppProvider } from "@/libs/AppProvider";
 
 export function Providers({
   children,
@@ -21,7 +22,7 @@ export function Providers({
 
   return (
     <QueryClientProvider client={queryClient}>
-      {children}
+      <AppProvider>{children}</AppProvider>
       <Toaster position="top-right" richColors />
     </QueryClientProvider>
   );

@@ -71,7 +71,7 @@ jobs:
       - name: Run backend security scan (bandit)
         working-directory: ./backend
         run: |
-          python -m bandit -r src/ || true
+          python -m bandit -r src/ -lll
 
       # ---- Backend type-check (mypy) ----
       - name: Run backend type-check (mypy)

@@ -10,7 +10,7 @@ import { PromptVersion } from "@/types/prompts";
 interface PromptSelectorProps {
   selectedRegistryId?: number;
   selectedVersionId?: number;
-  onChange: (registryId: number, versionId: number) => void;
+  onChange: (registryId?: number, versionId?: number) => void;
   disabled?: boolean;
   className?: string;
 }
@@ -46,13 +46,10 @@ export function PromptSelector({
   const activeRegistry = registries.find((r) => r.id === activeRegistryId);
   const versions = detail?.versions ?? [];
   const selectedVersion = versions.find((v: PromptVersion) => v.id === selectedVersionId);
-  const currentVersion = detail?.current_version;
 
   const versionLabel = selectedVersion
     ? `${selectedVersion.content_hash.slice(0, 8)} (v${selectedVersion.version_number})`
-    : currentVersion
-      ? `${currentVersion.content_hash.slice(0, 8)} (current v${currentVersion.version_number})`
-      : "Select version";
+    : "Select version";
 
   if (registriesLoading) {
     return (
@@ -100,6 +97,9 @@ export function PromptSelector({
                     setActiveRegistryId(registry.id);
                     setRegistryOpen(false);
                     setVersionOpen(true);
+                    // Select the current version up front: the label must never
+                    // show a version the parent did not receive.
+                    onChange(registry.id, registry.current_version_id ?? undefined);
                   }}
                   className={`w-full px-4 py-2.5 text-left transition-colors ${
                     activeRegistryId === registry.id
