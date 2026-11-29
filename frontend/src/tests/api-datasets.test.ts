@@ -38,14 +38,15 @@ describe("datasets API", () => {
     expect(res).toEqual({ id: 1 });
   });
 
-  it("getDatasets gets with searchQuery param", async () => {
-    mockGet.mockResolvedValueOnce({ data: [] });
+  it("getDatasets passes searchQuery and pagination", async () => {
+    const page = { items: [], total: 0, limit: 10, offset: 0 };
+    mockGet.mockResolvedValueOnce({ data: page });
 
-    await getDatasets("search");
+    const params = { searchQuery: "search", limit: 10, offset: 0 };
+    const res = await getDatasets(params);
 
-    expect(mockGet).toHaveBeenCalledWith("/api/dataset", {
-      params: { searchQuery: "search" },
-    });
+    expect(mockGet).toHaveBeenCalledWith("/api/dataset", { params });
+    expect(res).toEqual(page);
   });
 
   it("downloadDataset gets download URL", async () => {

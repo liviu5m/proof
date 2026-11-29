@@ -25,6 +25,13 @@ export interface LoginUserData {
   password: string;
 }
 
+export interface Paginated<T> {
+  items: T[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
 export interface Dataset {
   id: number;
   name: string;
@@ -73,6 +80,8 @@ export interface Run {
   created_at: string;
   status?: string;
   datasetName?: string;
+  cost_usd?: number | null;
+  pricing?: string | null;
   results?: Result[];
 }
 

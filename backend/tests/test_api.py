@@ -180,17 +180,24 @@ class TestRunsRoutes:
 
 class TestHealthEndpoints:
     def test_healthz(self, client):
+        """Liveness: process answers, no dependencies touched."""
         response = client.get("/healthz")
         assert response.status_code == 200
         data = response.json()
-        assert "status" in data
-        assert "services" in data
+        assert data["status"] == "ok"
+        assert "version" in data
 
     def test_readyz(self, client):
+        """Readiness: reports each dependency and 503s when any is down."""
         response = client.get("/readyz")
-        assert response.status_code == 200
         data = response.json()
-        assert "status" in data
+        assert set(data["services"]) == {"db", "storage", "llm"}
+        if all(data["services"].values()):
+            assert response.status_code == 200
+            assert data["status"] == "ready"
+        else:
+            assert response.status_code == 503
+            assert data["status"] == "not_ready"
 
     def test_root(self, client):
         response = client.get("/")
@@ -335,9 +342,34 @@ class TestRunsSeeded:
         assert response.status_code in [200, 201, 400, 401, 403, 404, 422, 500]
 
     def test_get_runs_with_data(self, seeded_db, authed_client):
-        """Test getRuns when runs exist in the database."""
+        """Test getRuns returns the paginated envelope."""
         response = authed_client.get("/api/runs/")
-        assert response.status_code in [200, 401, 403, 500]
+        assert response.status_code == 200
+        body = response.json()
+        assert set(body) == {"items", "total", "limit", "offset"}
+        assert isinstance(body["items"], list)
+
+    def test_get_runs_pagination_and_filters(self, seeded_db, authed_client):
+        response = authed_client.get(
+            "/api/runs/",
+            params={
+                "search": "x",
+                "status": "Completed",
+                "sort": "avg_score",
+                "order": "asc",
+                "limit": 1,
+                "offset": 2,
+            },
+        )
+        assert response.status_code == 200
+        body = response.json()
+        assert body["limit"] == 1
+        assert body["offset"] == 2
+
+    def test_get_runs_clamps_limit(self, seeded_db, authed_client):
+        response = authed_client.get("/api/runs/", params={"limit": 999})
+        assert response.status_code == 200
+        assert response.json()["limit"] == 100
 
 
 # ---- deps.py and db.py coverage ----

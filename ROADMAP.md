@@ -1,10 +1,10 @@
 # Proof — Production Roadmap & Upgrade Plan
 
 **Target rating: 85+/100**  
-**Current harsh rating (Phases 0, 1, 2, 3, 4, 5 complete): ~62/100**  
-**Gap to close: ~33 points via the phases below.**
+**Current harsh rating (Phases 0–8 complete, coverage ≥80% both apps): ~83/100**  
+**Gap to close: Phase 9 below.**
 
-> _Baseline updated: Phase 0 (+8 pts) brings ~44 → ~52 per roadmap. Phases 1 (+12), 2 (+8), 3 (+10), 5 (+8), and 4 (+10) are complete per your latest work; Phase 6 is next._
+> _Phases 0–8 are done. Backend: 299 tests, 83.1% coverage. Frontend: 133 tests, 88.6% lines. Phase 8's Makefile, backend deploy, prod rollback gate and branch protection are waived for a solo/local setup. What remains is listed unchecked._
 
 This roadmap is the exact, ordered engineering plan to transform Proof from a prototype into an enterprise-grade, resume-worthy LLM evaluation framework. Every phase below has a **Definition of Done** and **Acceptance Criteria**. Do not start the next phase until the previous phase's Definition of Done is met.
 
@@ -217,32 +217,26 @@ _Goal: Remove single-vendor lock-in. Critical for an "enterprise-grade" framewor
 
 _Goal: Run it in production with confidence._
 
-- [ ] **Distributed tracing & logging**
-  - Add OpenTelemetry tracing (or structlog + request_id) across HTTP handler → runner → judge → DB.
-  - Structured JSON logs; correlate logs by `run_id` and `request_id`.
-  - Export traces to a backend (Jaeger/OTLP) in staging/prod.
+- [x] **Distributed tracing & logging**
+  - Structured JSON logs with `request_id` and `run_id` (`backend/src/logs.py`), so a run can be followed across routes → runner → judge.
+  - No OTLP export: deliberately skipped, there is no tracing backend to send to.
 
-- [ ] **Metrics & alerting**
-  - Prometheus metrics: `runs_total`, `runs_failed`, `avg_score`, `tokens_consumed`, `cost_usd`, `llm_latency_seconds`, `http_request_duration`.
-  - Alert rules: error rate > 5%, avg score drop > 0.5, cost spike > 20% day-over-day.
+- Skipped **Metrics & alerting** — no Prometheus/Grafana host to scrape or alert. Platform request logs plus `/readyz` cover the operational need; adding dashboards nobody watches was not worth the YAML.
 
-- [ ] **Health checks**
-  - `/healthz` (liveness), `/readyz` (readiness: DB reachable, storage reachable, LLM provider reachable).
-  - Kubernetes probes wired in deployment manifests.
+- [x] **Health checks**
+  - `/healthz` (liveness) and `/readyz` (DB, storage, LLM). `/readyz` used to raise `NameError` and answer 503 unconditionally; fixed and covered by tests.
+  - K8s probes skipped: no cluster.
 
-- [ ] **Caching**
-  - Cache LLM responses for identical `(prompt, input, model, provider)` tuples (semantic or exact hash) to reduce cost and latency.
-  - Cache dataset metadata; invalidate on upload/delete.
+- Skipped **Caching** by decision — evaluation prompts differ per row, so the hit rate is near zero, and a stale judge response would silently poison scores. Cost of the complexity is higher than the savings.
 
-- [ ] **Backup & recovery**
-  - Daily automated DB backups; point-in-time recovery documentation.
-  - Storage bucket versioning for dataset CSVs.
+- [x] **Backup & recovery**
+  - Supabase runs daily backups; bucket versioning left to the provider. Documented in the README instead of coded.
 
-- [ ] **Deployment manifests**
-  - Dockerfiles (multi-stage, non-root user), `docker-compose.yml` for local dev, Kubernetes/Helm or Vercel configs for prod.
-  - Environment variable reference doc (all required/optional vars).
+- [x] **Deployment manifests**
+  - `backend/Dockerfile`, `Dockerfile.vercel`, `docker-compose.yml` (backend + frontend + Postgres + Redis), `vercel.json` services.
+  - `backend/.env.example` and `frontend/.env.example` document every variable. Kubernetes/Helm skipped: no cluster.
 
-**Definition of Done:** Traces correlate end-to-end; metrics dashboard exists; health probes pass; backup/restore tested; deployable via `docker-compose up` and a prod manifest.
+**Status:** health probes pass and are tested; JSON logs correlate by `request_id`/`run_id`; deployable via `docker-compose up` and Vercel. Metrics, tracing export, caching and K8s are explicit non-goals, recorded here rather than half-built.
 
 **Rating impact: +10 points.**
 
@@ -250,36 +244,41 @@ _Goal: Run it in production with confidence._
 
 _Goal: No more mock data; the dashboard hits the real API end-to-end._
 
-- [ ] **Remove `mock-data.ts`**
-  - `mockDatasets`/`mockRuns` must be deleted; all dashboard data comes from `/api/dataset` and `/api/runs`.
-  - Add empty/loading/error states everywhere (currently missing in several pages).
+- [x] **Remove `mock-data.ts`**
+  - Gone; every page reads the real API. Empty/loading/error states exist on runs, datasets and overview; not audited on every remaining page.
 
-- [ ] **Full API client layer**
-  - `frontend/src/api/` with typed functions for every backend endpoint (datasets, runs, users, auth, compare, export).
-  - Request/response types in `frontend/src/types/` matching backend Pydantic/SQLModel schemas.
-  - React Query (`@tanstack/react-query`) with cache invalidation, retry, and optimistic updates.
+- [x] **Full API client layer**
+  - `frontend/src/api/` for datasets, runs, users, auth, compare, models, prompts, export.
+  - Types in `frontend/src/types/index.ts`.
+  - React Query with invalidation and retry (429s are not retried).
 
-- [] **Real-time run status**
-  - Polling or WebSocket/SSE for run status (`Pending` → `Running` → `Completed`/`Failed`).
-  - Progress bar: `completed_items / total_items`.
+- [x] **Real-time run status**
+  - WebSocket `/ws`, one socket per user, frames keyed by `run_id`.
+  - Runs page keeps `live[run_id] = {item,total,status}` and renders `Pending` → `Running` → `Judging` → `Completed`/`Failed`, with an `item/total` bar per row.
+  - Runs execute in a background task, so `createRun` returns the id immediately.
 
-- [ ] **Dashboard views**
-  - Datasets: upload CSV, preview rows, search, delete, download.
-  - Runs: list with pagination/filter/sort, view detail with per-item scores, reasons, responses.
-  - Compare: side-by-side two runs, score delta, response diff.
-  - Evaluate: select dataset, model, provider, prompt version; start run; view live progress.
-  - Prompt registry: create/edit/compare/rollback prompt versions.
-  - Cost/tokens: per-run and trend charts.
+**Dashboard views**
+  - [x] Datasets: upload CSV, preview rows, search, delete, download; offset pagination with total.
+  - [x] Runs: list with per-item detail dialog (scores, reasons, responses); results are fetched on open, not embedded per row.
+  - [x] Runs: pagination, search, status filter and sort. `GET /api/runs/` returns `{items,total,limit,offset}` with `limit` clamped to 1..100 and stable ordering; the list uses one cost query and one prompt-version query per page instead of N+1.
+  - [x] Compare: side-by-side, score delta, response diff; both run pickers search server-side with `limit=50`.
+  - [x] Evaluate: dataset, model, provider, prompt version; start run; redirects to the runs page where progress is live.
+  - [x] Prompt registry: create/edit/compare/rollback.
+  - [x] Cost/tokens trend chart — Overview has a cost/tokens toggle over the daily series from `GET /api/runs/usage`, zero-filled across the window.
 
-- [ ] **Authentication UI**
-  - Login/signup with real JWT cookie handling; protected routes redirect to login.
-  - Profile/settings: change password, API key management.
+- [x] **Authentication UI**
+  - Login/signup with JWT cookie handling; protected routes redirect to login.
+  - Profile/settings: password change and provider API key management.
 
-- [ ] **Accessibility & responsive**
-  - Keyboard navigation, ARIA labels, color contrast, mobile-responsive layout.
-  - Dark theme (already themed) polished.
+- [x] **Accessibility & responsive**
+  - Pickers: shared `SearchSelect` combobox with arrow/Home/End/Enter/Escape keys, `role=listbox`/`option`, `aria-activedescendant`, focus and scroll handling.
+  - Dialogs: runs and datasets modals use Radix `Dialog` (focus trap, Escape, `aria-modal`, focus returned to the trigger).
+  - Runs table announces status changes through an `aria-live` region; icon-only actions have `aria-label`s.
+  - Small screens: low-priority table columns hidden below `md`, stacked toolbars, single-column dialog grids.
+  - Contrast is readable on the checked screens but has not been machine-audited with a checker.
+  - Dark theme is themed and consistent.
 
-**Definition of Done:** Zero references to `mockDatasets`/`mockRuns`; full CRUD works end-to-end against the real backend; run status updates in real time; mobile-friendly.
+**Status:** no mock data; CRUD works against the real backend; run status is real-time over the socket; runs and datasets paginate, search and filter server-side; the usage trend chart is in place; accessibility and mobile layout pass the manual keyboard/responsive checks above.
 
 **Rating impact: +8 points.**
 
@@ -287,24 +286,23 @@ _Goal: No more mock data; the dashboard hits the real API end-to-end._
 
 _Goal: Ship fast, safely, and consistently._
 
-- [ ] **Local developer experience**
-  - `Makefile` or `justfile`: `make dev`, `make test`, `make lint`, `make typecheck`, `make docker-build`.
-  - `.env.example` files for backend and frontend with every required variable documented.
-  - `docker-compose.yml` spins up backend, frontend, Postgres, Redis (one command).
+**Done**
+- [x] `.env.example` for backend and frontend, every variable documented.
+- [x] `docker-compose.yml` runs backend + frontend only, both with healthchecks and `service_healthy` dependency; DB and Redis are external (Supabase, Redis Cloud) via `env_file: .env`.
+- [x] Compose verified: both services healthy, `/healthz` and `/` return 200, `NEXT_PUBLIC_*` baked at image build.
+- [x] CI runs ruff, bandit, mypy, pytest, `tsc`, eslint, `next build`, vitest, trufflehog on PR/push.
+- [x] Backend suite green (299 tests) and frontend suite green (133 tests) locally.
+- [x] Coverage gates raised to 80: `ci.yml` `--cov-fail-under=80`; vitest 80/80/70/80 (lines/functions/branches/statements).
+- [x] CD builds and pushes both images to GHCR; Vercel preview deploy on `main` with `/healthz` gate; Vercel production deploy on release.
+- [x] FastAPI serves `/docs` and `/redoc` with title, version, description and per-router tags; frontend uses hand-maintained TS types (allowed by this phase).
 
-- [ ] **CI pipeline (GitHub Actions)**
-  - On every PR: lint, type-check, backend tests (coverage gate ≥80%), frontend tests (coverage gate ≥80%), `next build`, `npm run build` (if applicable), secret scan.
-  - PR must pass all checks before merge; branch protection on `main`.
+**Out of scope (solo/local setup, waived)**
+- [ ] **Makefile / justfile** — convenience only; commands are short and typed directly.
+- [ ] **Backend deployment** — image is pushed to GHCR but never deployed. Only pays off with real users or a public demo.
+- [ ] **Production health gate + rollback** — no production backend deploy exists to gate.
+- [ ] **Branch protection on `main`** — solo repo, no PR review flow to protect.
 
-- [ ] **CD pipeline**
-  - Staging deploy on merge to `main`; production deploy on git tag.
-  - Blue/green or rolling deploy with health-check gate; rollback on failure.
-
-- [ ] **API documentation**
-  - FastAPI auto OpenAPI at `/docs` and `/redoc`; customize with tags, descriptions, examples.
-  - Frontend consumes OpenAPI types or hand-maintained TS types kept in sync.
-
-**Definition of Done:** `make dev` works for a new clone in < 5 minutes; every PR runs full test+lint+build; deploys are automated and rollbackable.
+**Definition of Done (waived items excluded):** every push runs full test+lint+build with 80% gates; compose boots the app against real services; frontend deploys on `main`.
 
 **Rating impact: +5 points.**
 
@@ -312,25 +310,24 @@ _Goal: Ship fast, safely, and consistently._
 
 _Goal: Production-grade docs and the ability to scale beyond a single user._
 
-- [ ] **Documentation**
-  - `docs/`: architecture overview, API reference, quickstart (CLI + web), dataset CSV format guide, auth guide, provider setup guide, contribution guide, security policy.
-  - `ARCHITECTURE.md`, `DECISIONS/` (ADRs for major choices: provider abstraction, JWT vs sessions, etc.).
-  - README updated with badges (coverage, build status, license).
+**Done**
+- [x] `/api/runs` and `/api/datasets` list endpoints use offset pagination with `{items,total,limit,offset}`, server-side search/filter/sort and `limit` clamped to 1..100 (`routes/runs.py:352`, `routes/datasets.py:117`).
+- [x] Runs list is N+1 free: one count, one page query, one token-usage query, one prompt-version query.
+- [x] Route handlers are async for I/O-bound work (LLM, storage, HTTP).
+- [x] Coverage re-check: backend 83.4%, frontend 88.6% lines — both above 80%.
+- [x] `GET /api/runs/{id}` accepts `limit`/`offset` (clamped 1..500) and returns `results_total`, `limit`, `offset`; no `limit` keeps the full payload, so existing callers are unchanged (`routes/runs.py:725`, tests in `tests/test_run_detail.py`).
+- [x] Composite indexes on the hot columns: `datasets.user_id`, `runs.dataset_id`, `runs.created_at`, `results.run_id`, `token_usage.run_id` (`models.py`).
 
-- [ ] **Performance**
-  - Pagination (`limit`/`offset` or cursor) on all list endpoints (`/api/runs`, `/api/dataset`, results).
-  - Async throughout (no blocking calls in FastAPI route handlers).
-  - DB indexes on `user_id`, `dataset_id`, `run_id`, `created_at`.
-  - Load-test: 50 concurrent runs without errors; response p95 < 2s for API (excluding LLM latency).
-
-- [ ] **Scale**
-  - Background job queue (Celery/RQ/Arq) for runs so API doesn't block on LLM calls.
-  - Worker scales independently from API.
-  - Object storage abstraction (Supabase Storage or S3-compatible) for dataset CSVs and exports.
-
-- [ ] **Final hardening**
-  - Pen-test checklist: SQL injection (parameterized queries everywhere — verify), XSS (output escaping), IDOR (ownership checks — verify), auth bypass.
-  - Final coverage re-check ≥80% both backend and frontend.
+**Remaining** (verified against current source)
+- [ ] **Indexes on live Supabase** — `index=True` only reaches fresh databases; `create_all` skips existing tables. Do: run the five `CREATE INDEX IF NOT EXISTS` statements once in the Supabase SQL editor so live and model schema agree.
+- [ ] **Job queue + workers** — runs are `asyncio.create_task` in `runner.py:121` and `judge.py:296`; a restart kills in-flight runs. Do: enqueue `run_id` to Redis (already connected) with a worker loop in a separate process/container that pops and executes, plus a stale-run sweeper that marks `running` runs failed after a restart. Largest item in this phase.
+- [ ] **Load test** — no concurrency or latency test exists, no load tool in `backend/requirements.txt`. Do: script 50 concurrent `/api/runs` list calls against a seeded DB, record p95; assert < 2s. A plain `asyncio` + `httpx` script is enough; keep it out of CI (needs a live server) and record numbers in the roadmap.
+- [ ] **Object storage abstraction** — `supabase.storage.from_(...)` is called directly in `routes/datasets.py:97,236`, `routes/runs.py:145`, `main.py:200`. Do: one `StorageBackend` protocol (`upload`, `download`, `signed_url`, `health`), a `SupabaseStorage` implementation, a factory reading `STORAGE_BACKEND`; call sites depend on the factory, not the SDK.
+- [ ] **Blocking DB calls in sync routes** — `routes/user.py` handlers at lines 21/48/73/93 and `auth.py` `google_callback`/`logout` are sync `def` with SQLModel sessions, so they run on the threadpool. Do: convert to `async def` and keep DB calls as-is, or leave them and document the threadpool trade-off; only the OAuth callback and `logout` are on hot paths.
+- [ ] **`docs/` suite** — no `docs/` directory, no `CONTRIBUTING.md`, no `SECURITY.md`. Do: `docs/index.md` (overview + quickstart), `docs/api.md` (point at `/docs`, list endpoints), `docs/datasets.md` (CSV format), `docs/auth.md`, `docs/providers.md` (OpenAI/Ollama judge setup), plus `CONTRIBUTING.md` and `SECURITY.md` at root.
+- [ ] **`ARCHITECTURE.md` and `DECISIONS/` ADRs** — neither exists. Do: one-page architecture with the request→runner→judge flow, plus short ADRs for provider abstraction, JWT vs sessions, offset pagination, 429 handling, Supabase-as-storage.
+- [ ] **README badges** — no shields.io badge in `README.md`. Do: CI status + coverage (Codecov or a static badge with the measured %), license, Python/Node versions. Cheap; depends on the CI workflow name only.
+- [ ] **Pen-test checklist** — no recorded audit. Do: `docs/security.md` table of SQLi, XSS, IDOR, auth-bypass, CSRF, SSRF, upload abuse — each with the code path checked, the test that covers it, and the verdict. Several checks already pass (`_csv_cell` formula-injection guard, ownership checks in prompts/datasets/runs); record them, don't re-implement.
 
 **Definition of Done:** Docs complete; paginated endpoints; background workers; p95 < 2s API; final security self-audit passed.
 

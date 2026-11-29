@@ -1,14 +1,18 @@
 import asyncio
 import json
+import logging
 import re
 from typing import Any
 
 from src.llm import LLMProvider
+from src.routes.ws import send_to_user, spawn
 from src.scorers import check_json, check_keywords, check_regex, check_word_count
 from src.semantic_scorer import score_semantic_batch
 
 MAX_CONCURRENCY = 5
 REQUEST_TIMEOUT = 60  # seconds per attempt
+PROGRESS: dict[int, int] = {}
+logger = logging.getLogger("proof.judge")
 
 SCHEMA = {
     "type": "object",
@@ -173,8 +177,7 @@ async def judge_single(
             "reason": f"Judge error ({type(e).__name__}): {e}",
             "judge_failed": True,
         }
-    print("JUDGE ----------------------------------------------")
-    print(result)
+    logger.debug("judge response: %s", result)
     if result.text is None or result.text == "":
         return {
             "score": 1.0,
@@ -221,7 +224,7 @@ async def judge_single(
         judgement["error"] = result.error
         return judgement
     except BadJudgeOutput:
-        print(f"BAD JUDGE OUTPUT for {q['input'][:60]!r}: {result.text}")
+        logger.warning("bad judge output for %r: %s", q["input"][:60], result.text)
         return {
             "score": 1.0,
             "reason": f"Judge output unparseable: {result.text[:200]}",
@@ -242,11 +245,12 @@ async def judge_questions(
     model: str,
     provider: LLMProvider,
     scorer_weights: dict[str, float] | None = None,
+    run_id: int | None = None,
+    user_id: int | None = None,
 ) -> list[dict[str, Any]]:
 
     weights = scorer_weights or {"rule": 0.3, "llm": 0.4, "semantic": 0.3}
 
-    # Build pairs for ALL questions (use empty string if missing expected/response)
     pairs = []
     for q in data:
         expected = q.get("expected", "")
@@ -257,8 +261,26 @@ async def judge_questions(
         semantic_results = await score_semantic_batch(pairs)
     except Exception as e:
         # Embeddings are optional: a failure must not kill the whole run.
-        print(f"Semantic scoring failed, falling back to rule + LLM: {e!r}")
+        logger.warning("semantic scoring failed, rule + LLM only: %r", e)
         semantic_results = []
+
+    total = len(data)
+    if run_id is not None:
+        PROGRESS[run_id] = 0
+
+    async def tick():
+        if run_id is None or user_id is None:
+            return
+        PROGRESS[run_id] = PROGRESS.get(run_id, 0) + 1
+        await send_to_user(
+            user_id=user_id,
+            data={
+                "run_id": run_id,
+                "item": PROGRESS[run_id],
+                "total": total,
+                "status": "judge",
+            },
+        )
 
     sem = asyncio.Semaphore(MAX_CONCURRENCY)
     tasks = []
@@ -271,15 +293,20 @@ async def judge_questions(
         if idx >= len(semantic_results) or not q.get("expected"):
             item_weights = _without_semantic(weights)
         tasks.append(
-            judge_single(
-                q,
-                model,
-                provider,
-                sem,
-                semantic_score=semantic_score,
-                weights=item_weights,
+            asyncio.create_task(
+                judge_single(
+                    q,
+                    model,
+                    provider,
+                    sem,
+                    semantic_score=semantic_score,
+                    weights=item_weights,
+                )
             )
         )
+    for t in tasks:
+        t.add_done_callback(lambda _t: spawn(tick()))
+
     results = await asyncio.gather(*tasks, return_exceptions=True)
 
     normalized: list[dict[str, Any]] = []

@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from pydantic import BaseModel
+from sqlalchemy import desc, func
 from sqlmodel import select
 
 from src.db import SessionDep, supabase
@@ -118,17 +119,33 @@ async def getDatasets(
     session: SessionDep,
     user: Users = Depends(get_current_user),
     searchQuery: str = "",
+    limit: int = 20,
+    offset: int = 0,
     _: Users = Depends(require_viewer),
 ):
-    stmt = (
-        select(Datasets)
-        .where(Datasets.user_id == user.id)
-        .where(Datasets.deleted_at == None)
-    )
+    limit = max(1, min(limit, 100))
+    offset = max(0, offset)
+
+    filters = [Datasets.user_id == user.id, Datasets.deleted_at == None]
     if searchQuery:
-        stmt = stmt.where(Datasets.name.ilike(f"%{searchQuery}%"))  # type: ignore[attr-defined]
-    datasets = session.exec(stmt).all()
-    return [d.model_dump() for d in datasets]
+        filters.append(Datasets.name.ilike(f"%{searchQuery}%"))  # type: ignore[attr-defined]
+
+    total = session.exec(
+        select(func.count()).select_from(Datasets).where(*filters)
+    ).one()
+    datasets = session.exec(
+        select(Datasets)
+        .where(*filters)
+        .order_by(desc(Datasets.createdAt), desc(Datasets.id))  # type: ignore[arg-type]
+        .offset(offset)
+        .limit(limit)
+    ).all()
+    return {
+        "items": [d.model_dump() for d in datasets],
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+    }
 
 
 @router.get("/{dataset_id}")

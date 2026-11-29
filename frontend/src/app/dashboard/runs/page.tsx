@@ -1,8 +1,14 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import {
   Table,
   TableBody,
@@ -12,6 +18,8 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
+import { Input } from "@/components/ui/input";
+import Pagination from "@/components/Pagination";
 import {
   LayoutDashboard,
   Eye,
@@ -20,14 +28,23 @@ import {
   PlayCircle,
   DollarSign,
   Download,
+  Search,
+  ArrowDown,
+  ArrowUp,
+  X,
 } from "lucide-react";
 import Link from "next/link";
-import { useQuery } from "@tanstack/react-query";
-import { exportRun, getRuns, getRunCost } from "@/api/run";
-import { PromptVersionSummary, Result, Run, TokenUsage } from "@/types";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { exportRun, getRun, getRuns, getRunCost } from "@/api/run";
+import { PromptVersionSummary, Result, Run } from "@/types";
+import { useDebounced } from "@/libs/useDebounced";
 import Loader from "@/components/Loader";
 import { format, parseISO } from "date-fns";
 import { toast } from "sonner";
+
+const PAGE_SIZE = 10;
+
+const STATUSES = ["Completed", "Running", "Pending", "Failed"];
 
 function formatScorerWeights(weights?: Run["scorer_weights"]) {
   if (!weights) return "Defaults";
@@ -60,25 +77,153 @@ function PromptVersionBadge({
   );
 }
 
-async function fetchAllCosts(
-  runIds: number[],
-): Promise<Record<number, TokenUsage>> {
-  const costs: Record<number, TokenUsage> = {};
-  await Promise.all(
-    runIds.map(async (id) => {
-      try {
-        costs[id] = await getRunCost(id);
-      } catch {
-        costs[id] = null as any;
-      }
-    }),
+function SortHead({
+  label,
+  column,
+  sort,
+  order,
+  onSort,
+  className,
+}: {
+  label: string;
+  column: "created_at" | "avg_score";
+  sort: "created_at" | "avg_score";
+  order: "asc" | "desc";
+  onSort: (column: "created_at" | "avg_score") => void;
+  className?: string;
+}) {
+  const active = sort === column;
+  return (
+    <TableHead
+      className={className}
+      aria-sort={active ? (order === "asc" ? "ascending" : "descending") : "none"}
+    >
+      <button
+        type="button"
+        onClick={() => onSort(column)}
+        className={`inline-flex items-center gap-1 text-xs font-semibold uppercase tracking-wider transition-colors ${
+          active ? "text-white" : "text-slate-400 hover:text-slate-200"
+        }`}
+      >
+        {label}
+        {active &&
+          (order === "asc" ? (
+            <ArrowUp className="h-3 w-3 text-lime-400" />
+          ) : (
+            <ArrowDown className="h-3 w-3 text-lime-400" />
+          ))}
+      </button>
+    </TableHead>
   );
-  return costs;
+}
+
+type LiveProgress = { item: number; total: number; status: string };
+
+function RunStatusCell({ run, live }: { run: Run; live?: LiveProgress }) {
+  const status =
+    run.status === "Completed" || run.status === "Failed"
+      ? run.status
+      : (live?.status ?? run.status);
+
+  if (status === "Completed") {
+    return (
+      <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-400 bg-emerald-500/10 px-2.5 py-1 rounded-full border border-emerald-500/20">
+        <CheckCircle2 className="h-3.5 w-3.5" /> Completed
+      </span>
+    );
+  }
+
+  if (
+    status === "running" ||
+    status === "Running" ||
+    status === "judge" ||
+    status === "Pending"
+  ) {
+    const palette =
+      status === "judge"
+        ? { bar: "bg-amber-500", text: "text-amber-400", border: "border-amber-500/20" }
+        : status === "running" || status === "Running"
+          ? { bar: "bg-lime-500", text: "text-lime-400", border: "border-lime-500/20" }
+          : { bar: "bg-slate-500", text: "text-slate-300", border: "border-slate-500/20" };
+    const label =
+      status === "judge" ? "Judging" : status === "Pending" ? "Pending" : "Running";
+    const percent =
+      live && live.total > 0
+        ? Math.min(100, Math.round((live.item / live.total) * 100))
+        : 0;
+
+    return (
+      <div className="space-y-1.5">
+        <span
+          className={`inline-flex items-center gap-1.5 text-xs font-medium ${palette.text} bg-white/5 px-2.5 py-1 rounded-full border ${palette.border} ${status === "Pending" ? "animate-pulse" : ""}`}
+        >
+          ⏳ {label}
+          {live ? ` ${live.item}/${live.total}` : ""}
+        </span>
+        {live && live.total > 0 && (
+          <div className="h-1.5 w-24 overflow-hidden rounded-full bg-slate-800">
+            <div
+              className={`h-full ${palette.bar} transition-all duration-300`}
+              style={{ width: `${percent}%` }}
+            />
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  return (
+    <span className="inline-flex items-center gap-1.5 text-xs font-medium text-red-400 bg-red-500/10 px-2.5 py-1 rounded-full border border-red-500/20">
+      ❌ {run.status || "Failed"}
+    </span>
+  );
 }
 
 export default function RunsPage() {
   const [selectedRun, setSelectedRun] = useState<Run | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
   const [exporting, setExporting] = useState<"csv" | "json" | null>(null);
+  const [live, setLive] = useState<Record<number, LiveProgress>>({});
+  const [announcement, setAnnouncement] = useState("");
+
+  const [search, setSearch] = useState("");
+  const [status, setStatus] = useState("");
+  const [sort, setSort] = useState<"created_at" | "avg_score">("created_at");
+  const [order, setOrder] = useState<"asc" | "desc">("desc");
+  const [offset, setOffset] = useState(0);
+  const debouncedSearch = useDebounced(search);
+
+  useEffect(() => {
+    const apiUrl =
+      process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+    const wsUrl =
+      process.env.NEXT_PUBLIC_WS_URL ||
+      `${apiUrl.replace(/^http/, "ws").replace(/\/api\/?$/, "")}/ws`;
+
+    const ws = new WebSocket(wsUrl);
+    ws.onmessage = (e: MessageEvent<string>) => {
+      try {
+        const data = JSON.parse(e.data);
+        if (typeof data?.run_id !== "number") return;
+        if (data.status) {
+          setAnnouncement(`Run ${data.run_id} is now ${data.status}`);
+        }
+        setLive((prev) => ({
+          ...prev,
+          [data.run_id]: {
+            item: Number(data.item) || 0,
+            total: Number(data.total) || 0,
+            status: String(data.status ?? "running"),
+          },
+        }));
+      } catch {}
+    };
+
+    return () => {
+      if (ws.readyState === WebSocket.OPEN) ws.close(1000, "unmount");
+      else ws.addEventListener("open", () => ws.close(1000, "unmount"));
+    };
+  }, []);
 
   const handleExport = async (format: "csv" | "json") => {
     if (!selectedRun) return;
@@ -99,20 +244,53 @@ export default function RunsPage() {
   };
 
   const {
-    data: runs,
+    data: page,
     isLoading,
+    isFetching,
     error: runsError,
   } = useQuery({
-    queryKey: ["runs"],
-    queryFn: () => getRuns(),
+    queryKey: ["runs", debouncedSearch, status, sort, order, offset],
+    queryFn: () =>
+      getRuns({
+        search: debouncedSearch || undefined,
+        status: status || undefined,
+        sort,
+        order,
+        limit: PAGE_SIZE,
+        offset,
+      }),
+    placeholderData: keepPreviousData,
+    refetchInterval: (query) =>
+      query.state.data?.items.some(
+        (r) => r.status === "Pending" || r.status === "Running",
+      )
+        ? 30000
+        : false,
+    retry: (count, error: any) => error?.response?.status !== 429 && count < 2,
   });
 
-  // Fetch costs for all runs
-  const { data: costsMap } = useQuery({
-    queryKey: ["run-costs", runs?.map((r: Run) => r.id)],
-    queryFn: () => fetchAllCosts(runs?.map((r: Run) => r.id) || []),
-    enabled: !!runs && runs.length > 0,
+  // cost and results are fetched only when a run is opened, not for every row
+  const { data: selectedCost } = useQuery({
+    queryKey: ["run-cost", selectedRun?.id],
+    queryFn: () => getRunCost(selectedRun!.id),
+    enabled: !!selectedRun,
   });
+
+  const { data: runDetail } = useQuery({
+    queryKey: ["run", selectedRun?.id],
+    queryFn: () => getRun(selectedRun!.id),
+    enabled: !!selectedRun,
+  });
+
+  const onSort = (column: "created_at" | "avg_score") => {
+    setOffset(0);
+    if (sort === column) {
+      setOrder(order === "desc" ? "asc" : "desc");
+    } else {
+      setSort(column);
+      setOrder("desc");
+    }
+  };
 
   if (runsError) {
     toast.error(
@@ -124,26 +302,33 @@ export default function RunsPage() {
     return <Loader />;
   }
 
-  if (!runs || runs.length === 0) {
+  const runs = page?.items ?? [];
+  const total = page?.total ?? 0;
+  const filtered = Boolean(debouncedSearch || status);
+
+  const header = (
+    <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+      <div>
+        <h1 className="text-3xl font-extrabold tracking-tight text-white flex items-center gap-3">
+          <LayoutDashboard className="h-8 w-8 text-lime-500" /> Evaluation Runs
+        </h1>
+        <p className="text-slate-400 mt-1">
+          Review history, scores, and detailed item evaluations for all
+          benchmark runs.
+        </p>
+      </div>
+      <Link href="/dashboard/evaluate">
+        <Button className="gap-2 bg-lime-500 hover:bg-lime-400 text-slate-950 font-semibold shadow-lg shadow-lime-500/20 cursor-pointer transition-all">
+          <ArrowUpRight className="h-4 w-4" /> New Run
+        </Button>
+      </Link>
+    </div>
+  );
+
+  if (!page || (total === 0 && !filtered)) {
     return (
       <div className="space-y-6 animate-in fade-in-50 duration-500">
-        <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-          <div>
-            <h1 className="text-3xl font-extrabold tracking-tight text-white flex items-center gap-3">
-              <LayoutDashboard className="h-8 w-8 text-lime-500" /> Evaluation
-              Runs
-            </h1>
-            <p className="text-slate-400 mt-1">
-              Review history, scores, and detailed item evaluations for all
-              benchmark runs.
-            </p>
-          </div>
-          <Link href="/dashboard/evaluate">
-            <Button className="gap-2 bg-lime-500 hover:bg-lime-400 text-slate-950 font-semibold shadow-lg shadow-lime-500/20 cursor-pointer transition-all">
-              <ArrowUpRight className="h-4 w-4" /> New Run
-            </Button>
-          </Link>
-        </div>
+        {header}
         <Card className="bg-slate-900/80 border-slate-800/30 backdrop-blur-xl shadow-2xl rounded-2xl overflow-hidden">
           <CardContent className="flex flex-col items-center justify-center py-16 px-4 text-center space-y-4">
             <div className="bg-slate-800/50 p-4 rounded-full text-slate-400">
@@ -172,32 +357,69 @@ export default function RunsPage() {
 
   return (
     <div className="space-y-6 animate-in fade-in-50 duration-500">
-      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-        <div>
-          <h1 className="text-3xl font-extrabold tracking-tight text-white flex items-center gap-3">
-            <LayoutDashboard className="h-8 w-8 text-lime-500" /> Evaluation
-            Runs
-          </h1>
-          <p className="text-slate-400 mt-1">
-            Review history, scores, and detailed item evaluations for all
-            benchmark runs.
-          </p>
-        </div>
-        <Link href="/dashboard/evaluate">
-          <Button className="gap-2 bg-lime-500 hover:bg-lime-400 text-slate-950 font-semibold shadow-lg shadow-lime-500/20 cursor-pointer transition-all">
-            <ArrowUpRight className="h-4 w-4" /> New Run
-          </Button>
-        </Link>
-      </div>
+      <p role="status" aria-live="polite" className="sr-only">
+        {announcement}
+      </p>
+      {header}
 
       <Card className="bg-slate-900/80 border-slate-800/30 backdrop-blur-xl shadow-2xl rounded-2xl overflow-hidden">
         <CardHeader className="px-6 py-5 border-b border-slate-800/30">
-          <CardTitle className="text-lg font-semibold text-white">
-            Past Runs ({runs.length})
-          </CardTitle>
+          <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
+            <CardTitle className="text-lg font-semibold text-white">
+              Past Runs{" "}
+              <span className="ml-1 font-mono text-sm text-slate-500">
+                ({total})
+              </span>
+            </CardTitle>
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+              <div className="relative">
+                <Search className="absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 text-slate-400" />
+                <Input
+                  placeholder="Search dataset, model or ID..."
+                  value={search}
+                  onChange={(e) => {
+                    setSearch(e.target.value);
+                    setOffset(0);
+                  }}
+                  className="pl-10 w-full sm:w-64 bg-slate-950/60 border-slate-800/50 text-white placeholder-slate-500 focus-visible:border-lime-500 focus-visible:ring-lime-500/20"
+                />
+                {search && (
+                  <button
+                    type="button"
+                    aria-label="Clear search"
+                    onClick={() => {
+                      setSearch("");
+                      setOffset(0);
+                    }}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-white"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                )}
+              </div>
+              <select
+                aria-label="Filter by status"
+                value={status}
+                onChange={(e) => {
+                  setStatus(e.target.value);
+                  setOffset(0);
+                }}
+                className="h-9 w-full rounded-md border border-slate-800/60 bg-slate-950/60 px-3 text-sm text-slate-200 focus:border-lime-500 focus:outline-none sm:w-auto"
+              >
+                <option value="">All statuses</option>
+                {STATUSES.map((value) => (
+                  <option key={value} value={value}>
+                    {value}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
         </CardHeader>
         <CardContent className="p-0">
-          <div className="overflow-x-auto">
+          <div
+            className={`overflow-x-auto transition-opacity ${isFetching ? "opacity-60" : ""}`}
+          >
             <Table>
               <TableHeader className="bg-slate-950/40">
                 <TableRow className="border-slate-800/30 hover:bg-transparent">
@@ -207,33 +429,65 @@ export default function RunsPage() {
                   <TableHead className="text-xs font-semibold text-slate-400 uppercase tracking-wider">
                     Dataset
                   </TableHead>
-                  <TableHead className="text-xs font-semibold text-slate-400 uppercase tracking-wider">
+                  <TableHead className="hidden text-xs font-semibold text-slate-400 uppercase tracking-wider md:table-cell">
                     Prompt
                   </TableHead>
                   <TableHead className="text-xs font-semibold text-slate-400 uppercase tracking-wider">
                     Model
                   </TableHead>
-                  <TableHead className="text-xs font-semibold text-slate-400 uppercase tracking-wider">
-                    Score (1-5)
-                  </TableHead>
-                  <TableHead className="text-xs font-semibold text-slate-400 uppercase tracking-wider">
+                  <SortHead
+                    label="Score (1-5)"
+                    column="avg_score"
+                    sort={sort}
+                    order={order}
+                    onSort={onSort}
+                    className="text-xs font-semibold text-slate-400 uppercase tracking-wider"
+                  />
+                  <TableHead className="hidden text-xs font-semibold text-slate-400 uppercase tracking-wider md:table-cell">
                     Cost
                   </TableHead>
                   <TableHead className="text-xs font-semibold text-slate-400 uppercase tracking-wider">
                     Status
                   </TableHead>
-                  <TableHead className="text-xs font-semibold text-slate-400 uppercase tracking-wider">
-                    Created
-                  </TableHead>
+                  <SortHead
+                    label="Created"
+                    column="created_at"
+                    sort={sort}
+                    order={order}
+                    onSort={onSort}
+                    className="text-xs font-semibold text-slate-400 uppercase tracking-wider"
+                  />
                   <TableHead className="text-right text-xs font-semibold text-slate-400 uppercase tracking-wider pr-6">
                     Actions
                   </TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {runs.map((run: Run) => {
-                  const cost = costsMap?.[run.id];
-                  return (
+                {runs.length === 0 ? (
+                  <TableRow className="border-slate-800/20 hover:bg-transparent">
+                    <TableCell colSpan={9} className="py-14 text-center">
+                      <p className="text-sm font-medium text-white">
+                        No runs match your filters
+                      </p>
+                      <p className="mt-1 text-xs text-slate-500">
+                        Try a different search term or status.
+                      </p>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => {
+                          setSearch("");
+                          setStatus("");
+                          setOffset(0);
+                        }}
+                        className="mt-4 border-slate-700 bg-transparent text-slate-300 hover:bg-slate-800 hover:text-white"
+                      >
+                        Clear filters
+                      </Button>
+                    </TableCell>
+                  </TableRow>
+                ) : (
+                  runs.map((run: Run) => (
                     <TableRow
                       key={run.id}
                       className="border-slate-800/20 hover:bg-slate-800/40 transition-colors"
@@ -244,7 +498,7 @@ export default function RunsPage() {
                       <TableCell className="font-medium text-white">
                         {run.datasetName}
                       </TableCell>
-                      <TableCell>
+                      <TableCell className="hidden md:table-cell">
                         <PromptVersionBadge version={run.prompt_version} />
                       </TableCell>
                       <TableCell className="font-mono text-xs text-indigo-400">
@@ -259,36 +513,23 @@ export default function RunsPage() {
                           / 5.0
                         </Badge>
                       </TableCell>
-                      <TableCell className="font-mono text-xs">
-                        {!cost ? (
-                          <span className="text-slate-500">—</span>
-                        ) : cost.cost_usd == null ? (
-                          <span className="text-slate-500">n/a</span>
+                      <TableCell className="hidden font-mono text-xs md:table-cell">
+                        {run.cost_usd == null ? (
+                          <span className="text-slate-500">
+                            {run.pricing === "unknown" ? "n/a" : "—"}
+                          </span>
                         ) : (
                           <span className="flex items-center gap-1 text-lime-400">
                             <DollarSign className="h-3 w-3" />$
-                            {cost.cost_usd.toFixed(4)}
+                            {run.cost_usd.toFixed(4)}
                             <span className="text-[10px] text-slate-500">
-                              ({cost.pricing})
+                              ({run.pricing})
                             </span>
                           </span>
                         )}
                       </TableCell>
                       <TableCell>
-                        {run.status === "Completed" ? (
-                          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-400 bg-emerald-500/10 px-2.5 py-1 rounded-full border border-emerald-500/20">
-                            <CheckCircle2 className="h-3.5 w-3.5" /> Completed
-                          </span>
-                        ) : run.status === "Running" ||
-                          run.status === "Pending" ? (
-                          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-amber-400 bg-amber-500/10 px-2.5 py-1 rounded-full border border-amber-500/20 animate-pulse">
-                            ⏳ {run.status}
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-red-400 bg-red-500/10 px-2.5 py-1 rounded-full border border-red-500/20">
-                            ❌ {run.status || "Failed"}
-                          </span>
-                        )}
+                        <RunStatusCell run={run} live={live[run.id]} />
                       </TableCell>
                       <TableCell className="text-sm text-slate-400">
                         {run.created_at
@@ -302,111 +543,125 @@ export default function RunsPage() {
                         <Button
                           variant="ghost"
                           size="icon"
-                          onClick={() => setSelectedRun(run)}
+                          onClick={(event) => {
+                            triggerRef.current = event.currentTarget;
+                            setSelectedRun(run);
+                          }}
                           className="h-8 w-8 text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
                           title="View Results"
+                          aria-label={`View results for run ${run.id}`}
                         >
                           <Eye className="h-4 w-4" />
                         </Button>
                       </TableCell>
                     </TableRow>
-                  );
-                })}
+                  ))
+                )}
               </TableBody>
             </Table>
           </div>
+          <Pagination
+            total={total}
+            limit={PAGE_SIZE}
+            offset={offset}
+            onChange={setOffset}
+            loading={isFetching}
+          />
         </CardContent>
       </Card>
 
       {selectedRun && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm animate-in fade-in-0 duration-200">
-          <Card className="w-full max-w-2xl mx-4 bg-slate-900 border-slate-800 shadow-2xl max-h-[85vh] flex flex-col">
-            <CardHeader className="border-b border-slate-800">
-              <CardTitle className="text-xl font-semibold text-white">
+        <Dialog
+          open
+          onOpenChange={(open) => {
+            if (!open) setSelectedRun(null);
+          }}
+        >
+          <DialogContent
+            onCloseAutoFocus={(event) => {
+              event.preventDefault();
+              triggerRef.current?.focus();
+            }}
+            className="max-h-[85vh] max-w-2xl overflow-y-auto border-slate-800 bg-slate-900"
+          >
+            <DialogHeader>
+              <DialogTitle className="text-xl font-semibold text-white">
                 Run Results: {selectedRun.id} ({selectedRun.datasetName})
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="p-6 overflow-y-auto space-y-4 flex-1">
-              {(() => {
-                const cost = costsMap?.[selectedRun.id];
-                return (
-                  <div className="grid grid-cols-2 gap-4 text-sm bg-slate-950/60 p-4 rounded-xl border border-slate-800/60">
-                    <div>
-                      <span className="text-slate-400 block">Model:</span>
-                      <span className="font-mono text-indigo-400">
-                        {selectedRun.model}
+              </DialogTitle>
+            </DialogHeader>
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 gap-4 text-sm bg-slate-950/60 p-4 rounded-xl border border-slate-800/60 sm:grid-cols-2">
+                <div>
+                  <span className="text-slate-400 block">Model:</span>
+                  <span className="font-mono text-indigo-400">
+                    {selectedRun.model}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-slate-400 block">Average Score:</span>
+                  <span className="font-bold text-lime-400">
+                    {selectedRun.avg_score != null
+                      ? Number(selectedRun.avg_score).toFixed(1)
+                      : "N/A"}{" "}
+                    / 5.0
+                  </span>
+                </div>
+                <div>
+                  <span className="text-slate-400 block">Prompt version:</span>
+                  <PromptVersionBadge version={selectedRun.prompt_version} />
+                </div>
+                <div>
+                  <span className="text-slate-400 block">Scorer weights:</span>
+                  <span className="font-mono text-xs text-slate-300">
+                    {formatScorerWeights(selectedRun.scorer_weights)}
+                  </span>
+                </div>
+                <div>
+                  <span className="text-slate-400 block">Cost:</span>
+                  {!selectedCost ? (
+                    <span className="text-slate-500">—</span>
+                  ) : selectedCost.cost_usd == null ? (
+                    <span className="text-slate-500">n/a</span>
+                  ) : (
+                    <span className="flex items-center gap-1 text-lime-400">
+                      <DollarSign className="h-3 w-3" />$
+                      {selectedCost.cost_usd.toFixed(4)}
+                      <span className="text-[10px] text-slate-500">
+                        ({selectedCost.pricing})
                       </span>
-                    </div>
-                    <div>
-                      <span className="text-slate-400 block">
-                        Average Score:
+                    </span>
+                  )}
+                </div>
+                <div>
+                  <span className="text-slate-400 block">Tokens:</span>
+                  {!selectedCost ? (
+                    <span className="text-slate-500">—</span>
+                  ) : (
+                    <span className="font-mono text-slate-300">
+                      {selectedCost.prompt_tokens + selectedCost.completion_tokens}{" "}
+                      total
+                      <span className="text-slate-500">
+                        {" "}
+                        ({selectedCost.prompt_tokens} in /{" "}
+                        {selectedCost.completion_tokens} out)
                       </span>
-                      <span className="font-bold text-lime-400">
-                        {selectedRun.avg_score != null
-                          ? Number(selectedRun.avg_score).toFixed(1)
-                          : "N/A"}{" "}
-                        / 5.0
-                      </span>
-                    </div>
-                    <div>
-                      <span className="text-slate-400 block">Prompt version:</span>
-                      <PromptVersionBadge version={selectedRun.prompt_version} />
-                    </div>
-                    <div>
-                      <span className="text-slate-400 block">
-                        Scorer weights:
-                      </span>
-                      <span className="font-mono text-xs text-slate-300">
-                        {formatScorerWeights(selectedRun.scorer_weights)}
-                      </span>
-                    </div>
-                    <div>
-                      <span className="text-slate-400 block">Cost:</span>
-                      {!cost ? (
-                        <span className="text-slate-500">—</span>
-                      ) : cost.cost_usd == null ? (
-                        <span className="text-slate-500">n/a</span>
-                      ) : (
-                        <span className="flex items-center gap-1 text-lime-400">
-                          <DollarSign className="h-3 w-3" />$
-                          {cost.cost_usd.toFixed(4)}
-                          <span className="text-[10px] text-slate-500">
-                            ({cost.pricing})
-                          </span>
-                        </span>
-                      )}
-                    </div>
-                    <div>
-                      <span className="text-slate-400 block">Tokens:</span>
-                      {!cost ? (
-                        <span className="text-slate-500">—</span>
-                      ) : (
-                        <span className="font-mono text-slate-300">
-                          {cost.prompt_tokens + cost.completion_tokens} total
-                          <span className="text-slate-500">
-                            {" "}
-                            ({cost.prompt_tokens} in / {cost.completion_tokens}{" "}
-                            out)
-                          </span>
-                        </span>
-                      )}
-                    </div>
-                  </div>
-                );
-              })()}
+                    </span>
+                  )}
+                </div>
+              </div>
 
               <h3 className="text-sm font-semibold text-slate-300 uppercase tracking-wider pt-2">
                 Evaluated Items
               </h3>
               <div className="space-y-3">
-                {(selectedRun.results ?? []).map((res: Result) => (
+                {(runDetail?.results ?? []).map((res: Result) => (
                   <div
                     key={res.id}
                     className="p-4 rounded-xl bg-slate-950/40 border border-slate-800 space-y-2"
                   >
                     <div className="flex justify-between items-center">
                       <span className="text-xs font-mono text-indigo-400">
-                        Prompt #{res.id}
+                        Prompt #{res.idx + 1}
                       </span>
                       <Badge className="bg-lime-500/10 text-lime-400 border-lime-500/20 font-bold">
                         Score: {Number(res.score).toFixed(1)}
@@ -451,9 +706,9 @@ export default function RunsPage() {
                   Close
                 </Button>
               </div>
-            </CardContent>
-          </Card>
-        </div>
+            </div>
+          </DialogContent>
+        </Dialog>
       )}
     </div>
   );

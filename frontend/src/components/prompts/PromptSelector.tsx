@@ -72,6 +72,8 @@ export function PromptSelector({
             setVersionOpen(false);
           }}
           disabled={disabled || registries.length === 0}
+          aria-haspopup="listbox"
+          aria-expanded={registryOpen}
         >
           <GitBranch className="h-4 w-4 shrink-0 text-slate-400" />
           <span className="flex-1 truncate text-left">
@@ -83,7 +85,14 @@ export function PromptSelector({
         </Button>
 
         {registryOpen && (
-          <div className="absolute z-50 mt-1 w-full overflow-hidden rounded-xl border border-slate-800 bg-slate-900 shadow-lg">
+          <div
+            role="listbox"
+            aria-label="Prompt registries"
+            onKeyDown={(event) => {
+              if (event.key === "Escape") setRegistryOpen(false);
+            }}
+            className="absolute z-50 mt-1 w-full overflow-hidden rounded-xl border border-slate-800 bg-slate-900 shadow-lg"
+          >
             {registries.length === 0 ? (
               <p className="px-4 py-3 text-sm text-slate-500">
                 No prompt registries yet.
@@ -93,6 +102,8 @@ export function PromptSelector({
                 <button
                   key={registry.id}
                   type="button"
+                  role="option"
+                  aria-selected={activeRegistryId === registry.id}
                   onClick={() => {
                     setActiveRegistryId(registry.id);
                     setRegistryOpen(false);
@@ -132,6 +143,8 @@ export function PromptSelector({
             setRegistryOpen(false);
           }}
           disabled={disabled || !activeRegistryId || versions.length === 0}
+          aria-haspopup="listbox"
+          aria-expanded={versionOpen}
         >
           <FileText className="h-4 w-4 shrink-0 text-slate-400" />
           <span className="flex-1 truncate text-left font-mono text-xs">
@@ -143,7 +156,14 @@ export function PromptSelector({
         </Button>
 
         {versionOpen && activeRegistryId && (
-          <div className="absolute z-50 mt-1 w-full overflow-hidden rounded-xl border border-slate-800 bg-slate-900 shadow-lg">
+          <div
+            role="listbox"
+            aria-label="Prompt versions"
+            onKeyDown={(event) => {
+              if (event.key === "Escape") setVersionOpen(false);
+            }}
+            className="absolute z-50 mt-1 w-full overflow-hidden rounded-xl border border-slate-800 bg-slate-900 shadow-lg"
+          >
             {detailLoading ? (
               <p className="px-4 py-3 text-sm text-slate-500">Loading versions...</p>
             ) : versions.length === 0 ? (
@@ -156,6 +176,8 @@ export function PromptSelector({
                   <button
                     key={version.id}
                     type="button"
+                    role="option"
+                    aria-selected={selectedVersionId === version.id}
                     onClick={() => {
                       onChange(activeRegistryId, version.id);
                       setVersionOpen(false);

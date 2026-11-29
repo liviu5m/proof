@@ -8,7 +8,7 @@ vi.mock("@/libs/api", () => ({
 }));
 
 import { api } from "@/libs/api";
-import { createRun, getRuns } from "../api/run";
+import { createRun, getRun, getRuns } from "../api/run";
 
 const mockPost = vi.mocked(api.post);
 const mockGet = vi.mocked(api.get);
@@ -43,18 +43,39 @@ describe("run API", () => {
   });
 
   it("getRuns gets runs without params", async () => {
-    mockGet.mockResolvedValueOnce({ data: [] });
+    mockGet.mockResolvedValueOnce({
+      data: { items: [], total: 0, limit: 20, offset: 0 },
+    });
 
     await getRuns();
 
     expect(mockGet).toHaveBeenCalledWith("/api/runs/", { params: {} });
   });
 
-  it("getRuns gets runs with search param", async () => {
-    mockGet.mockResolvedValueOnce({ data: [] });
+  it("getRuns passes search, filters and pagination", async () => {
+    const page = { items: [], total: 3, limit: 10, offset: 20 };
+    mockGet.mockResolvedValueOnce({ data: page });
 
-    await getRuns("test");
+    const params = {
+      search: "test",
+      status: "Completed",
+      sort: "avg_score" as const,
+      order: "asc" as const,
+      limit: 10,
+      offset: 20,
+    };
+    const res = await getRuns(params);
 
-    expect(mockGet).toHaveBeenCalledWith("/api/runs/", { params: { search: "test" } });
+    expect(mockGet).toHaveBeenCalledWith("/api/runs/", { params });
+    expect(res).toEqual(page);
+  });
+
+  it("getRun fetches one run", async () => {
+    mockGet.mockResolvedValueOnce({ data: { id: 7, results: [] } });
+
+    const res = await getRun(7);
+
+    expect(mockGet).toHaveBeenCalledWith("/api/runs/7");
+    expect(res.id).toBe(7);
   });
 });

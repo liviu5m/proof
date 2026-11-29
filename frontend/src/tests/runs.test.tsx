@@ -58,6 +58,29 @@ const mockRuns = [
   },
 ];
 
+const runPage = { items: mockRuns, total: mockRuns.length, limit: 10, offset: 0 };
+const runCost = {
+  prompt_tokens: 10,
+  completion_tokens: 20,
+  cost_usd: 0.01,
+  input_cost_per_1m: 1,
+  output_cost_per_1m: 2,
+  cached_tokens: 0,
+  reasoning_tokens: 0,
+  total_latency_s: 1,
+  total_attempts: 1,
+  usage_estimated: false,
+  pricing: "estimated",
+};
+
+function mockRunsApi() {
+  mockGet.mockImplementation((url: string) => {
+    if (url.endsWith("/cost")) return Promise.resolve({ data: runCost });
+    if (url !== "/api/runs/") return Promise.resolve({ data: mockRuns[0] });
+    return Promise.resolve({ data: runPage });
+  });
+}
+
 describe("RunsPage", () => {
   beforeEach(() => {
     queryClient.clear();
@@ -72,7 +95,9 @@ describe("RunsPage", () => {
   });
 
   it("renders empty state when no runs exist", async () => {
-    mockGet.mockResolvedValue({ data: [] });
+    mockGet.mockResolvedValue({
+      data: { items: [], total: 0, limit: 10, offset: 0 },
+    });
     render(<RunsPage />);
     await waitFor(() =>
       expect(screen.getByText(/no runs created/i)).toBeInTheDocument()
@@ -83,7 +108,7 @@ describe("RunsPage", () => {
   });
 
   it("runs list with data", async () => {
-    mockGet.mockResolvedValue({ data: mockRuns });
+    mockRunsApi();
     render(<RunsPage />);
     await waitFor(() => expect(screen.getByText(/evaluation runs/i)).toBeInTheDocument());
     await waitFor(() => expect(screen.getByText(/gemini-3.5-flash-lite/i)).toBeInTheDocument());
@@ -91,14 +116,14 @@ describe("RunsPage", () => {
   });
 
   it("displays run scores in table", async () => {
-    mockGet.mockResolvedValue({ data: mockRuns });
+    mockRunsApi();
     render(<RunsPage />);
     await waitFor(() => expect(screen.getByText(/4\.5/i)).toBeInTheDocument());
     await waitFor(() => expect(screen.getByText(/3\.8/i)).toBeInTheDocument());
   });
 
   it("opens run results modal when view button clicked", async () => {
-    mockGet.mockResolvedValue({ data: mockRuns });
+    mockRunsApi();
     render(<RunsPage />);
     await waitFor(() => expect(screen.getByText(/gemini-3.5-flash-lite/i)).toBeInTheDocument());
     const viewButtons = screen.getAllByTitle(/view results/i);
@@ -108,7 +133,7 @@ describe("RunsPage", () => {
   });
 
   it("displays evaluated items in results modal", async () => {
-    mockGet.mockResolvedValue({ data: mockRuns });
+    mockRunsApi();
     render(<RunsPage />);
     await waitFor(() => expect(screen.getByText(/gemini-3.5-flash-lite/i)).toBeInTheDocument());
     const viewButtons = screen.getAllByTitle(/view results/i);

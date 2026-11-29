@@ -1,13 +1,14 @@
 import asyncio
+import logging
 from typing import Any
 
 from src.llm import LLMProvider
-
-from routes.ws import send_to_user
-
+from src.routes.ws import send_to_user, spawn
 
 MAX_CONCURRENCY = 5
 REQUEST_TIMEOUT = 60
+PROGRESS: dict[int, int] = {}
+logger = logging.getLogger("proof.runner")
 
 
 def _build_prompt(prompt: str, q: dict) -> str:
@@ -27,7 +28,7 @@ async def run_single(
     i, run_id, user_id, total_items, q, prompt, model, provider: LLMProvider, sem: asyncio.Semaphore | None = None
 ):
     full_prompt = _build_prompt(prompt, q)
-    print("RUNNING --------------------------------------")
+    logger.debug("run item start")
 
     async def _call():
         return await asyncio.wait_for(
@@ -47,7 +48,7 @@ async def run_single(
         else:
             response = await _call()
     except Exception as e:
-        print(e)
+        logger.warning("llm call failed: %s: %s", type(e).__name__, e)
         return {
             "input": q.get("input", ""),
             "response": None,
@@ -62,21 +63,15 @@ async def run_single(
             if isinstance(response.raw, dict)
             else "no text in output"
         )
-        print(f"EMPTY RESPONSE for {q['input'][:60]!r}: {response}")
+        logger.warning("empty response for %r: %s", q["input"][:60], response)
         return {
             "input": q.get("input", ""),
             "response": None,
             "error": error_msg,
             "code": "empty_response",
         }
-    data = {
-        "item": i+1,
-        "status": "running",
-        "total": total_items
-    }
-    await send_to_user(user_id=user_id, data=data)
-    print(f"Q: {q['input']}")
-    print(f"A: {text}\n")
+    logger.debug("Q: %s", q["input"])
+    logger.debug("A: %s", text)
     return {
         "input": q["input"],
         "response": text,
@@ -107,7 +102,30 @@ async def run_single(
 
 async def run_tests(questions, prompt, model, provider: LLMProvider, run_id, user_id):
     sem = asyncio.Semaphore(MAX_CONCURRENCY)
-    tasks = [run_single(i,run_id, user_id, len(questions), q, prompt, model, provider, sem) for i,q in enumerate(questions)]
+    total = len(questions)
+    PROGRESS[run_id] = 0
+
+    async def tick():
+        PROGRESS[run_id] += 1
+        await send_to_user(
+            user_id=user_id,
+            data={
+                "run_id": run_id,
+                "item": PROGRESS[run_id],
+                "total": total,
+                "status": "running",
+            },
+        )
+
+    tasks = [
+        asyncio.create_task(
+            run_single(i, run_id, user_id, total, q, prompt, model, provider, sem)
+        )
+        for i, q in enumerate(questions)
+    ]
+    for t in tasks:
+        t.add_done_callback(lambda _t: spawn(tick()))
+
     results = await asyncio.gather(*tasks, return_exceptions=True)
 
     normalized: list[dict[str, Any]] = []

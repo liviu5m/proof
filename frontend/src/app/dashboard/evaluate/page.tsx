@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState } from "react";
 import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { Button } from "@/components/ui/button";
 import {
   Card,
@@ -17,28 +18,24 @@ import {
   PlayCircle,
   Cpu,
   Database,
-  Sparkles,
-  Check,
-  ChevronDown,
   Search,
-  Upload,
-  Filter,
   RefreshCw,
   Galaxy,
   Zap,
   Wand2,
 } from "lucide-react";
 import { toast } from "sonner";
-import Loader from "@/components/Loader";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { getDatasets } from "@/api/datasets";
 import { getPromptRegistry } from "@/api/prompts";
-import { Dataset, RunState, ScorerWeights } from "@/types";
+import { Dataset, ScorerWeights } from "@/types";
 import { createRun } from "@/api/run";
 import { getModels, syncModels } from "@/api/models";
 import { ModelCatalogItem } from "@/api/models";
 import { PromptSelector } from "@/components/prompts/PromptSelector";
 import { useAppContext } from "@/libs/AppProvider";
+import { useDebounced } from "@/libs/useDebounced";
+import SearchSelect from "@/components/SearchSelect";
 
 const PROVIDER_OPTIONS = [
   {
@@ -76,8 +73,10 @@ function formatScorerWeights(weights?: ScorerWeights | null) {
 
 export default function EvaluatePage() {
   const [datasetSearch, setDatasetSearch] = useState("");
+  const debouncedDatasetSearch = useDebounced(datasetSearch);
   const [selectedDataset, setSelectedDataset] = useState<number>(0);
   const queryClient = useQueryClient();
+  const router = useRouter();
   const [modelName, setModelName] = useState("gemini-3.5-flash-lite");
   const [judgemodelName, setJudgeModelName] = useState("gemini-3.5-flash-lite");
   const [providerName, setProviderName] = useState("google");
@@ -102,19 +101,15 @@ export default function EvaluatePage() {
   );
   const { user } = useAppContext();
 
-  const [runStatus, setRunStatus] = useState<RunState>({
-    item: 0,
-    total: 100,
-    status: "idle",
-    completeColor: "#a3e635",
-  });
   const {
     data: datasets,
     isLoading: datasetsLoading,
     error: datasetsError,
   } = useQuery({
-    queryKey: ["datasets", datasetSearch],
-    queryFn: () => getDatasets(datasetSearch),
+    queryKey: ["datasets", "picker", debouncedDatasetSearch],
+    queryFn: () =>
+      getDatasets({ searchQuery: debouncedDatasetSearch, limit: 50 }),
+    select: (data) => data.items,
   });
 
   const selectedDatasetObj = datasets?.find(
@@ -210,9 +205,12 @@ export default function EvaluatePage() {
         ollama_base_url_judge:
           judgeProviderName === "ollama" ? ollamaBaseUrlJudge : undefined,
       }),
-    onSuccess: (data) => {
-      console.log(data);
+    onMutate: () => {
+      // navigate as soon as the request is fired, not when it answers
       toast.success("Evaluation run started successfully!");
+      router.push("/dashboard/runs");
+    },
+    onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["runs"] });
     },
     onError: (error: any) => {
@@ -222,64 +220,6 @@ export default function EvaluatePage() {
     },
   });
 
-  useEffect(() => {
-    const wsUrl = process.env.NEXT_PUBLIC_WS_URL || "ws://localhost:8000/ws";
-
-    let ws: WebSocket | null = null;
-    let retry: ReturnType<typeof setTimeout> | null = null;
-    let closed = false;
-
-    const connect = () => {
-      ws = new WebSocket(wsUrl);
-
-      ws.onopen = () => console.log("[ws] open");
-      ws.onerror = (e) => console.error("[ws] error", e);
-      ws.onclose = (e) => {
-        console.log("[ws] close", e.code, e.reason);
-        if (!closed) retry = setTimeout(connect, 2000);
-      };
-
-      ws.onmessage = (e: MessageEvent<string>) => {
-        try {
-          const data = JSON.parse(e.data);
-          console.log("[ws] msg", data);
-          setRunStatus((prev) => ({ ...prev, ...data }));
-        } catch {
-          // ignore non-JSON frames
-        }
-      };
-    };
-
-    connect();
-
-    return () => {
-      closed = true;
-      if (retry) clearTimeout(retry);
-      // avoid close() during CONNECTING; that is the 254 warning
-      const socket = ws;
-      if (socket?.readyState === WebSocket.OPEN) socket.close();
-      else socket?.addEventListener("open", () => socket.close());
-    };
-  }, []);
-
-  const currentItem =
-    runStatus.status === "complete" ? runStatus.total : runStatus.item;
-  const percent =
-    runStatus.status === "complete"
-      ? 100
-      : Math.min(
-          100,
-          Math.round((currentItem / Math.max(runStatus.total, 1)) * 100),
-        );
-
-  const color =
-    runStatus.status === "running"
-      ? "#22c55e"
-      : runStatus.status === "judge"
-        ? "#f59e0b"
-        : runStatus.status === "complete"
-          ? runStatus.completeColor || "#a3e635"
-          : "#64748b";
   return (
     <div className="space-y-6 animate-in fade-in-50 duration-500 max-w-5xl mx-auto">
       <div>
@@ -504,17 +444,22 @@ export default function EvaluatePage() {
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             <div className="space-y-2">
               <Label className="text-slate-300 font-medium">Dataset</Label>
-              <div className="relative">
-                <button className="w-full flex items-center justify-between pl-3 pr-4 py-2.5 bg-slate-950/60 border border-slate-800 rounded-xl text-white text-sm hover:bg-slate-800/50 focus:outline-none focus:border-indigo-500">
-                  <span>
-                    {selectedDataset > 0
-                      ? datasets?.find((d: Dataset) => d.id === selectedDataset)
-                          ?.name || "Select dataset"
-                      : "Select dataset"}
-                  </span>
-                  <ChevronDown className="h-4 w-4 text-slate-400" />
-                </button>
-              </div>
+              <SearchSelect
+                value={selectedDataset > 0 ? selectedDataset : null}
+                onChange={setSelectedDataset}
+                options={(datasets ?? []).map((d: Dataset) => ({
+                  id: d.id,
+                  label: d.name,
+                  hint: `${d.item_count} items`,
+                }))}
+                search={datasetSearch}
+                onSearch={setDatasetSearch}
+                selectedLabel={selectedDatasetObj?.name}
+                placeholder="Select dataset"
+                searchPlaceholder="Search datasets..."
+                ariaLabel="Select dataset"
+                loading={datasetsLoading}
+              />
               <p className="text-xs text-slate-500">
                 Scorer weights:{" "}
                 <span className="font-mono text-slate-400">
@@ -592,25 +537,6 @@ export default function EvaluatePage() {
           )}
         </Button>
       </div>
-      {isPending && (
-        <div className="rounded-xl border border-slate-800 bg-[#0b121a] p-4 text-slate-100">
-          <div className="mb-2 flex items-center justify-between text-sm">
-            <span className="font-medium capitalize" style={{ color }}>
-              {runStatus.status === "complete" ? "Complete" : runStatus.status}
-            </span>
-            <span className="font-mono">
-              {currentItem} / {runStatus.total} items
-            </span>
-          </div>
-
-          <div className="h-2.5 w-full overflow-hidden rounded-full bg-slate-800">
-            <div
-              className="h-full transition-all duration-300"
-              style={{ width: `${percent}%`, backgroundColor: color }}
-            />
-          </div>
-        </div>
-      )}
     </div>
   );
 }

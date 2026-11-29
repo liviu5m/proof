@@ -1,9 +1,20 @@
+from decimal import Decimal
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 from src.judge import judge_questions, judge_single
-from src.runner import run_single, run_tests
+from src.llm.base import LLMProviderConfig
+from src.runner import _build_prompt, run_single, run_tests
+
+REQUEST = {
+    "i": 0,
+    "run_id": 1,
+    "user_id": 1,
+    "total_items": 1,
+    "prompt": "You are helpful.",
+    "model": "gemini-3.5-flash-lite",
+}
 
 
 def _make_mock_client(output_text='{"answer": "Paris"}'):
@@ -19,9 +30,42 @@ def _make_mock_client(output_text='{"answer": "Paris"}'):
     mock_response.attempts = 1
     mock_response.usage_estimated = False
     mock_response.error = None
+    mock_response.raw = {}
     mock_provider = MagicMock()
+    mock_provider.config = LLMProviderConfig(
+        input_cost_per_1m=Decimal("0.1"), output_cost_per_1m=Decimal("0.2")
+    )
     mock_provider.generate = AsyncMock(return_value=mock_response)
     return mock_provider
+
+
+async def _call(provider, q):
+    return await run_single(**REQUEST, q=q, provider=provider)
+
+
+class TestBuildPrompt:
+    def test_appends_all_constraints(self):
+        prompt = _build_prompt(
+            "base",
+            {
+                "min_words": 2,
+                "max_words": 5,
+                "required_keywords": "hello",
+                "forbidden_keywords": "bad",
+                "regex": r"\d+",
+            },
+        )
+        assert "Words: 2-5" in prompt
+        assert "Include: hello" in prompt
+        assert "Exclude: bad" in prompt
+        assert "Match regex: \\d+" in prompt
+
+    def test_open_ended_word_bounds(self):
+        assert "Words: 0-10" in _build_prompt("base", {"max_words": 10})
+        assert "Words: 3-10000" in _build_prompt("base", {"min_words": 3})
+
+    def test_plain_prompt_untouched(self):
+        assert _build_prompt("base", {}) == "base"
 
 
 class TestRunSingle:
@@ -35,13 +79,17 @@ class TestRunSingle:
             "max_words": 10,
             "required_keywords": "Paris",
         }
-        res = await run_single(
-            q, "You are helpful.", "gemini-3.5-flash-lite", mock_client
-        )
+        res = await _call(mock_client, q)
         assert res["input"] == q["input"]
         assert res["response"] == '{"answer": "Paris"}'
         assert res["expected"] == "Paris"
+        assert res["input_tokens"] == 1
+        assert res["input_cost_per_1m"] == 0.1
+        assert res["output_cost_per_1m"] == 0.2
         mock_client.generate.assert_called_once()
+        assert mock_client.generate.call_args.kwargs["config"] == {
+            "thinking_level": "minimal"
+        }
 
     @pytest.mark.asyncio
     async def test_run_single_injects_word_count_into_prompt(self):
@@ -52,7 +100,7 @@ class TestRunSingle:
             "min_words": 2,
             "max_words": 5,
         }
-        await run_single(q, "System prompt.", "gemini-3.5-flash-lite", mock_client)
+        await _call(mock_client, q)
         call_args = mock_client.generate.call_args
         system_instruction = call_args.kwargs["system_instruction"]
         assert "Words: 2-5" in system_instruction
@@ -66,7 +114,7 @@ class TestRunSingle:
             "required_keywords": "hello,world",
             "forbidden_keywords": "bad",
         }
-        await run_single(q, "System prompt.", "gemini-3.5-flash-lite", mock_client)
+        await _call(mock_client, q)
         call_args = mock_client.generate.call_args
         system_instruction = call_args.kwargs["system_instruction"]
         assert "Include: hello,world" in system_instruction
@@ -80,7 +128,7 @@ class TestRunSingle:
             "expected": "hi",
             "regex": r"\d+",
         }
-        await run_single(q, "System prompt.", "gemini-3.5-flash-lite", mock_client)
+        await _call(mock_client, q)
         call_args = mock_client.generate.call_args
         system_instruction = call_args.kwargs["system_instruction"]
         assert "Match regex: \\d+" in system_instruction
@@ -88,11 +136,10 @@ class TestRunSingle:
     @pytest.mark.asyncio
     async def test_run_single_api_error_returns_error_dict(self):
         mock_client = MagicMock()
+        mock_client.config = LLMProviderConfig()
         mock_client.generate = AsyncMock(side_effect=Exception("API rate limited"))
         q = {"input": "What is 2+2?", "expected": "4"}
-        res = await run_single(
-            q, "System prompt.", "gemini-3.5-flash-lite", mock_client
-        )
+        res = await _call(mock_client, q)
         assert res["input"] == "What is 2+2?"
         assert res["response"] is None
         assert "error" in res
@@ -107,13 +154,12 @@ class TestRunSingle:
             status_code = 429
 
         mock_client = MagicMock()
+        mock_client.config = LLMProviderConfig()
         mock_client.generate = AsyncMock(
             side_effect=RateLimitError("429 Too Many Requests")
         )
         q = {"input": "What is 2+2?", "expected": "4"}
-        res = await run_single(
-            q, "System prompt.", "gemini-3.5-flash-lite", mock_client
-        )
+        res = await _call(mock_client, q)
         assert res["response"] is None
         assert "error" in res
         assert mock_client.generate.call_count == 1
@@ -121,11 +167,10 @@ class TestRunSingle:
     @pytest.mark.asyncio
     async def test_run_single_fail_fast_on_400(self):
         mock_client = MagicMock()
+        mock_client.config = LLMProviderConfig()
         mock_client.generate = AsyncMock(side_effect=Exception("400 Bad Request"))
         q = {"input": "What is 2+2?", "expected": "4"}
-        res = await run_single(
-            q, "System prompt.", "gemini-3.5-flash-lite", mock_client
-        )
+        res = await _call(mock_client, q)
         assert res["response"] is None
         assert "error" in res
         assert mock_client.generate.call_count == 1
@@ -133,25 +178,53 @@ class TestRunSingle:
     @pytest.mark.asyncio
     async def test_run_single_timeout_handling(self):
         mock_client = MagicMock()
+        mock_client.config = LLMProviderConfig()
         mock_client.generate = AsyncMock(side_effect=TimeoutError("Request timed out"))
         q = {"input": "What is 2+2?", "expected": "4"}
-        res = await run_single(
-            q, "System prompt.", "gemini-3.5-flash-lite", mock_client
-        )
+        res = await _call(mock_client, q)
         assert res["response"] is None
         assert "error" in res
+
+    @pytest.mark.asyncio
+    async def test_run_single_empty_text_uses_raw_error(self):
+        mock_client = _make_mock_client("")
+        mock_client.generate.return_value.raw = {"error": "quota exhausted"}
+        res = await _call(mock_client, {"input": "Q", "expected": "A"})
+        assert res["response"] is None
+        assert res["error"] == "quota exhausted"
+        assert res["code"] == "empty_response"
+
+    @pytest.mark.asyncio
+    async def test_run_single_empty_text_non_dict_raw(self):
+        mock_client = _make_mock_client("")
+        mock_client.generate.return_value.raw = None
+        res = await _call(mock_client, {"input": "Q", "expected": "A"})
+        assert res["error"] == "no text in output"
+
+    @pytest.mark.asyncio
+    async def test_run_single_uses_semaphore(self):
+        import asyncio
+
+        mock_client = _make_mock_client('{"answer": "ok"}')
+        sem = asyncio.Semaphore(1)
+        res = await run_single(
+            **REQUEST, q={"input": "Q", "expected": "A"}, provider=mock_client, sem=sem
+        )
+        assert res["response"] == '{"answer": "ok"}'
 
 
 class TestRunTests:
     @pytest.mark.asyncio
-    async def test_run_tests_normalizes_results(self):
+    async def test_run_tests_normalizes_results(self, monkeypatch):
+        monkeypatch.setattr("src.runner.send_to_user", AsyncMock())
+        monkeypatch.setattr("src.runner.spawn", lambda coro: coro.close())
         mock_client = _make_mock_client('{"answer": "ok"}')
         questions = [
             {"input": "Q1", "expected": "A1"},
             {"input": "Q2", "expected": "A2"},
         ]
         results = await run_tests(
-            questions, "System prompt.", "gemini-3.5-flash-lite", mock_client
+            questions, "System prompt.", "gemini-3.5-flash-lite", mock_client, 1, 1
         )
         assert len(results) == 2
         assert results[0]["input"] == "Q1"
@@ -159,17 +232,30 @@ class TestRunTests:
         assert all("response" in r for r in results)
 
     @pytest.mark.asyncio
-    async def test_run_tests_handles_single_failure_gracefully(self):
+    async def test_run_tests_handles_single_failure_gracefully(self, monkeypatch):
+        monkeypatch.setattr("src.runner.send_to_user", AsyncMock())
+        monkeypatch.setattr("src.runner.spawn", lambda coro: coro.close())
         mock_client = MagicMock()
+        mock_client.config = LLMProviderConfig()
         mock_response = MagicMock()
         mock_response.text = '{"answer": "ok"}'
+        mock_response.input_tokens = 0
+        mock_response.output_tokens = 0
+        mock_response.cost_usd = None
+        mock_response.cached_tokens = 0
+        mock_response.reasoning_tokens = 0
+        mock_response.latency_s = 0.0
+        mock_response.attempts = 1
+        mock_response.usage_estimated = False
+        mock_response.error = None
+        mock_response.raw = {}
         mock_client.generate = AsyncMock(side_effect=[Exception("boom"), mock_response])
         questions = [
             {"input": "Q1", "expected": "A1"},
             {"input": "Q2", "expected": "A2"},
         ]
         results = await run_tests(
-            questions, "System prompt.", "gemini-3.5-flash-lite", mock_client
+            questions, "System prompt.", "gemini-3.5-flash-lite", mock_client, 2, 1
         )
         assert len(results) == 2
         assert "error" in results[0]
@@ -331,6 +417,7 @@ class TestJudgeQuestions:
     @pytest.mark.asyncio
     async def test_judge_questions_handles_exception_gracefully(self):
         mock_client = MagicMock()
+        mock_client.config = LLMProviderConfig()
         mock_client.generate = AsyncMock(side_effect=Exception("boom"))
         data = [
             {"input": "Q1", "response": "A1", "expected": "A1"},

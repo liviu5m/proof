@@ -8,7 +8,17 @@ vi.mock("@/libs/api", () => ({
 }));
 
 import { api } from "@/libs/api";
-import { loginUser, registerUser, getUserJwt, logoutUser } from "../api/user";
+import {
+  forgotPassword,
+  getUserJwt,
+  loginUser,
+  logoutUser,
+  refreshToken,
+  registerUser,
+  resendVerification,
+  resetPassword,
+  verifyEmail,
+} from "../api/user";
 
 const mockPost = vi.mocked(api.post);
 const mockGet = vi.mocked(api.get);
@@ -74,5 +84,45 @@ describe("user API", () => {
     await expect(
       loginUser({ email: "a@b.com", password: "wrong" })
     ).rejects.toThrow("Invalid credentials");
+  });
+
+  it("refreshToken posts to /api/auth/refresh", async () => {
+    mockPost.mockResolvedValueOnce({ data: { ok: true } });
+    expect(await refreshToken()).toEqual({ ok: true });
+    expect(mockPost).toHaveBeenCalledWith("/api/auth/refresh");
+  });
+
+  it("verifyEmail posts the token", async () => {
+    mockPost.mockResolvedValueOnce({ data: { ok: true } });
+    await verifyEmail({ token: "t" });
+    expect(mockPost).toHaveBeenCalledWith("/api/auth/email-verification", {
+      token: "t",
+    });
+  });
+
+  it("resendVerification posts the email", async () => {
+    mockPost.mockResolvedValueOnce({ data: { ok: true } });
+    await resendVerification({ email: "a@b.com" });
+    expect(mockPost).toHaveBeenCalledWith("/api/auth/resend-verification", {
+      email: "a@b.com",
+    });
+  });
+
+  it("forgotPassword posts the email", async () => {
+    mockPost.mockResolvedValueOnce({ data: { ok: true } });
+    await forgotPassword({ email: "a@b.com" });
+    expect(mockPost).toHaveBeenCalledWith(
+      "/api/auth/password-reset/request",
+      { email: "a@b.com" }
+    );
+  });
+
+  it("resetPassword posts token and password", async () => {
+    mockPost.mockResolvedValueOnce({ data: { ok: true } });
+    await resetPassword({ token: "t", new_password: "newpassword1" });
+    expect(mockPost).toHaveBeenCalledWith("/api/auth/password-reset/confirm", {
+      token: "t",
+      new_password: "newpassword1",
+    });
   });
 });

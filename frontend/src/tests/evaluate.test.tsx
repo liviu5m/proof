@@ -11,6 +11,10 @@ vi.mock("sonner", () => ({
   toast: { success: vi.fn(), error: vi.fn() },
 }));
 
+vi.mock("@/libs/AppProvider", () => ({
+  useAppContext: () => ({ user: { id: "1", role: "member" } }),
+}));
+
 vi.mock("@/api/datasets", () => ({
   getDatasets: vi.fn(),
 }));
@@ -38,6 +42,7 @@ const mockDatasets = [
   {
     id: 1,
     name: "Test Dataset",
+    source_path: "",
     item_count: 10,
     hash: "abc",
     createdAt: "2026-01-01",
@@ -45,6 +50,7 @@ const mockDatasets = [
   {
     id: 2,
     name: "Another Dataset",
+    source_path: "",
     item_count: 5,
     hash: "def",
     createdAt: "2026-01-02",
@@ -72,7 +78,7 @@ describe("EvaluatePage", () => {
   });
 
   it("renders without crashing", async () => {
-    mockGetDatasets.mockResolvedValue([]);
+    mockGetDatasets.mockResolvedValue({ items: [], total: 0, limit: 50, offset: 0 });
     render(<EvaluatePage />);
     await act(async () => {});
     await waitFor(() =>
@@ -81,7 +87,12 @@ describe("EvaluatePage", () => {
   });
 
   it("renders model selection dropdowns", async () => {
-    mockGetDatasets.mockResolvedValue(mockDatasets);
+    mockGetDatasets.mockResolvedValue({
+      items: mockDatasets,
+      total: mockDatasets.length,
+      limit: 50,
+      offset: 0,
+    });
     render(<EvaluatePage />);
     // Wait for models query to resolve by checking for model options
     await waitFor(() => {
@@ -93,7 +104,12 @@ describe("EvaluatePage", () => {
   });
 
   it("renders system prompt textarea", async () => {
-    mockGetDatasets.mockResolvedValue(mockDatasets);
+    mockGetDatasets.mockResolvedValue({
+      items: mockDatasets,
+      total: mockDatasets.length,
+      limit: 50,
+      offset: 0,
+    });
     render(<EvaluatePage />);
     await act(async () => {});
     await waitFor(() =>
@@ -102,7 +118,12 @@ describe("EvaluatePage", () => {
   });
 
   it("renders start evaluation button", async () => {
-    mockGetDatasets.mockResolvedValue(mockDatasets);
+    mockGetDatasets.mockResolvedValue({
+      items: mockDatasets,
+      total: mockDatasets.length,
+      limit: 50,
+      offset: 0,
+    });
     render(<EvaluatePage />);
     await act(async () => {});
     await waitFor(() =>
@@ -111,7 +132,12 @@ describe("EvaluatePage", () => {
   });
 
   it("calls createRun on start evaluation", async () => {
-    mockGetDatasets.mockResolvedValue(mockDatasets);
+    mockGetDatasets.mockResolvedValue({
+      items: mockDatasets,
+      total: mockDatasets.length,
+      limit: 50,
+      offset: 0,
+    });
     mockCreateRun.mockResolvedValue({ data: { run_id: 1 } });
     render(<EvaluatePage />);
     await act(async () => {});

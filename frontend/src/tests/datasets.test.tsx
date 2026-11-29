@@ -64,7 +64,9 @@ describe("DatasetsPage", () => {
   });
 
   it("renders without crashing", async () => {
-    mockGet.mockResolvedValue({ data: [] });
+    mockGet.mockResolvedValue({
+      data: { items: [], total: 0, limit: 10, offset: 0 },
+    });
     render(<DatasetsPage />);
     await waitFor(() =>
       expect(screen.getByText(/^datasets$/i)).toBeInTheDocument()
@@ -72,7 +74,9 @@ describe("DatasetsPage", () => {
   });
 
   it("renders no datasets message when list is empty", async () => {
-    mockGet.mockResolvedValue({ data: [] });
+    mockGet.mockResolvedValue({
+      data: { items: [], total: 0, limit: 10, offset: 0 },
+    });
     render(<DatasetsPage />);
     await waitFor(() =>
       expect(screen.getByText(/no datasets found/i)).toBeInTheDocument()
@@ -80,20 +84,41 @@ describe("DatasetsPage", () => {
   });
 
   it("renders dataset list with data", async () => {
-    mockGet.mockResolvedValue({ data: mockDatasets });
+    mockGet.mockResolvedValue({
+      data: {
+        items: mockDatasets,
+        total: mockDatasets.length,
+        limit: 10,
+        offset: 0,
+      },
+    });
     render(<DatasetsPage />);
     await waitFor(() => expect(screen.getByText(/test dataset/i)).toBeInTheDocument());
     await waitFor(() => expect(screen.getByText(/another dataset/i)).toBeInTheDocument());
   });
 
   it("renders table headers", async () => {
-    mockGet.mockResolvedValue({ data: mockDatasets });
+    mockGet.mockResolvedValue({
+      data: {
+        items: mockDatasets,
+        total: mockDatasets.length,
+        limit: 10,
+        offset: 0,
+      },
+    });
     render(<DatasetsPage />);
     await waitFor(() => expect(screen.getByText(/name/i)).toBeInTheDocument());
   });
 
   it("renders dataset table rows", async () => {
-    mockGet.mockResolvedValue({ data: mockDatasets });
+    mockGet.mockResolvedValue({
+      data: {
+        items: mockDatasets,
+        total: mockDatasets.length,
+        limit: 10,
+        offset: 0,
+      },
+    });
     render(<DatasetsPage />);
     await waitFor(() => expect(screen.getByText(/test dataset/i)).toBeInTheDocument());
   });

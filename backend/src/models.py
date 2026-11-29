@@ -33,7 +33,7 @@ class Datasets(SQLModel, table=True):
     source_path: str = Field(nullable=False)
     item_count: int = Field(nullable=False, default=0)
     hash: str = Field(nullable=False)
-    user_id: int = Field(foreign_key="users.id", nullable=False)
+    user_id: int = Field(foreign_key="users.id", nullable=False, index=True)
     scorer_weights: dict | None = Field(
         default=None, sa_column=Column(JSON, nullable=True)
     )
@@ -46,7 +46,7 @@ class Datasets(SQLModel, table=True):
 class Runs(SQLModel, table=True):
     __tablename__ = "runs"
     id: int | None = Field(default=None, primary_key=True)
-    dataset_id: int = Field(foreign_key="datasets.id", nullable=False)
+    dataset_id: int = Field(foreign_key="datasets.id", nullable=False, index=True)
     model: str = Field(nullable=False)
     provider: str = Field(default="google", nullable=False)
     provider_judge: str = Field(default="google", nullable=False)
@@ -61,7 +61,7 @@ class Runs(SQLModel, table=True):
     )
     total: int = Field(nullable=False)
     created_at: datetime = Field(
-        default_factory=lambda: datetime.now(UTC), nullable=False
+        default_factory=lambda: datetime.now(UTC), nullable=False, index=True
     )
     status: str = Field(default="Pending", nullable=False)
     deleted_at: datetime | None = Field(default=None)
@@ -70,7 +70,7 @@ class Runs(SQLModel, table=True):
 class Results(SQLModel, table=True):
     __tablename__ = "results"
     id: int | None = Field(default=None, primary_key=True)
-    run_id: int = Field(foreign_key="runs.id", nullable=False)
+    run_id: int = Field(foreign_key="runs.id", nullable=False, index=True)
     idx: int = Field(nullable=False)
     question: str = Field(nullable=False)
     expected: str | None = Field(default=None)
@@ -147,7 +147,7 @@ class ModelCatalog(SQLModel, table=True):
 class TokenUsage(SQLModel, table=True):
     __tablename__ = "token_usage"
     id: int | None = Field(default=None, primary_key=True)
-    run_id: int = Field(foreign_key="runs.id", nullable=False)
+    run_id: int = Field(foreign_key="runs.id", nullable=False, index=True)
     model: str = Field(nullable=False)
     provider: str = Field(nullable=False)
     prompt_tokens: int = Field(default=0)

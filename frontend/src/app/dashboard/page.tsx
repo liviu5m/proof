@@ -1,8 +1,9 @@
 "use client";
 
-import React from "react";
+import React, { useState } from "react";
 import Link from "next/link";
 import { useQuery } from "@tanstack/react-query";
+import { eachDayOfInterval, format, subDays } from "date-fns";
 import { BarChart3, DollarSign, Hash, PlayCircle } from "lucide-react";
 
 import {
@@ -20,6 +21,7 @@ const money = (value: number) => `$${value.toFixed(4)}`;
 const count = (value: number) => value.toLocaleString();
 
 export default function OverviewPage() {
+  const [metric, setMetric] = useState<"cost" | "tokens">("cost");
   const { data, isLoading, error } = useQuery({
     queryKey: ["usage"],
     queryFn: () => getUsage(30),
@@ -37,7 +39,24 @@ export default function OverviewPage() {
 
   const { totals, datasets, daily } = data;
   const totalTokens = totals.prompt_tokens + totals.completion_tokens;
-  const maxCost = Math.max(...daily.map((entry) => entry.cost_usd), 0.0001);
+  const byDay = new Map(daily.map((entry) => [entry.date, entry]));
+  // zero-fill the window so quiet days still show on the axis
+  const series = eachDayOfInterval({
+    start: subDays(new Date(), data.days - 1),
+    end: new Date(),
+  }).map((date) => {
+    const key = format(date, "yyyy-MM-dd");
+    const entry = byDay.get(key);
+    return {
+      date: key,
+      runs: entry?.runs ?? 0,
+      tokens: entry?.tokens ?? 0,
+      cost_usd: entry?.cost_usd ?? 0,
+    };
+  });
+  const valueOf = (entry: (typeof series)[number]) =>
+    metric === "cost" ? entry.cost_usd : entry.tokens;
+  const maxValue = Math.max(...series.map(valueOf), 1);
   const pricingLabel =
     totals.unpriced_runs > 0
       ? `partially priced · ${totals.unpriced_runs} unpriced`
@@ -110,41 +129,87 @@ export default function OverviewPage() {
       </div>
 
       <Card className="overflow-hidden rounded-2xl border-slate-800 bg-slate-900/70">
-        <CardHeader className="border-b border-slate-800 px-5 py-4">
-          <CardTitle className="text-base font-semibold text-white">
-            Cost trend
-          </CardTitle>
-          <CardDescription className="text-xs text-slate-500">
-            Daily estimated spend across all runs.
-          </CardDescription>
+        <CardHeader className="flex flex-row flex-wrap items-start justify-between gap-3 border-b border-slate-800 px-5 py-4">
+          <div className="space-y-1">
+            <CardTitle className="text-base font-semibold text-white">
+              Usage trend
+            </CardTitle>
+            <CardDescription className="text-xs text-slate-400">
+              Daily {metric === "cost" ? "estimated spend" : "tokens"} across
+              all runs.
+            </CardDescription>
+          </div>
+          <div
+            role="group"
+            aria-label="Trend metric"
+            className="flex rounded-lg border border-slate-800 p-0.5"
+          >
+            {(
+              [
+                ["cost", "Cost"],
+                ["tokens", "Tokens"],
+              ] as const
+            ).map(([value, label]) => (
+              <button
+                key={value}
+                type="button"
+                aria-pressed={metric === value}
+                onClick={() => setMetric(value)}
+                className={`rounded-md px-2.5 py-1 text-xs transition-colors ${
+                  metric === value
+                    ? "bg-slate-800 text-white"
+                    : "text-slate-400 hover:text-white"
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
         </CardHeader>
         <CardContent className="p-5">
-          {daily.length === 0 ? (
-            <p className="py-8 text-center text-sm text-slate-500">
-              No usage yet. Run an evaluation to see cost here.
+          {totals.runs === 0 ? (
+            <p className="py-8 text-center text-sm text-slate-400">
+              No usage yet. Run an evaluation to see usage here.
             </p>
           ) : (
-            <div className="space-y-2.5">
-              {daily.map((entry) => (
-                <div
-                  key={entry.date}
-                  title={`${entry.runs} run(s) · ${count(entry.tokens)} tokens`}
-                  className="grid grid-cols-[6rem_minmax(0,1fr)_5.5rem] items-center gap-3 text-xs"
-                >
-                  <span className="font-mono text-slate-400">{entry.date}</span>
-                  <div className="h-2 overflow-hidden rounded bg-slate-800">
+            <div
+              role="list"
+              aria-label={`Daily ${metric === "cost" ? "cost" : "token"} usage`}
+              className="space-y-2.5"
+            >
+              {series.map((entry) => {
+                const value = valueOf(entry);
+                return (
+                  <div
+                    key={entry.date}
+                    role="listitem"
+                    className="grid grid-cols-[5rem_minmax(0,1fr)_5rem] items-center gap-3 text-xs"
+                  >
+                    <span className="font-mono text-slate-400">
+                      {entry.date.slice(5)}
+                      <span className="sr-only">: </span>
+                    </span>
                     <div
-                      className="h-2 rounded bg-lime-500"
-                      style={{
-                        width: `${Math.max((entry.cost_usd / maxCost) * 100, entry.cost_usd > 0 ? 2 : 0)}%`,
-                      }}
-                    />
+                      className="h-2 overflow-hidden rounded bg-slate-800"
+                      role="img"
+                      aria-label={`${entry.date}: ${entry.runs} run(s), ${count(entry.tokens)} tokens, ${money(entry.cost_usd)}`}
+                    >
+                      <div
+                        className="h-2 rounded bg-lime-500"
+                        style={{
+                          width: `${Math.max(
+                            (value / maxValue) * 100,
+                            value > 0 ? 2 : 0,
+                          )}%`,
+                        }}
+                      />
+                    </div>
+                    <span className="text-right font-mono text-lime-400">
+                      {metric === "cost" ? money(entry.cost_usd) : count(entry.tokens)}
+                    </span>
                   </div>
-                  <span className="text-right font-mono text-lime-400">
-                    {money(entry.cost_usd)}
-                  </span>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </CardContent>

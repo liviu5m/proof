@@ -9,7 +9,10 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from src.config import settings
-from src.db import check_db_connection
+from src.db import check_db_connection, supabase
+from src.deps import get_llm_provider
+from src.logs import request_id as request_id_var
+from src.logs import setup as setup_logging
 from src.routes.auth import router as authRouter
 from src.routes.datasets import router as datasetsRouter
 from src.routes.models import router as modelsRouter
@@ -17,11 +20,29 @@ from src.routes.prompts import router as promptsRouter
 from src.routes.provider_credentials import router as providerCredentialsRouter
 from src.routes.runs import router as runsRouter
 from src.routes.user import router as userRouter
-from src.routes.ws import router as wsRouter 
+from src.routes.ws import router as wsRouter
 
 load_dotenv()
 
-app = FastAPI()
+setup_logging()
+
+app = FastAPI(
+    title="Proof API",
+    version="0.1.0",
+    description=(
+        "Dataset-driven LLM evaluation: prompts, test runs, judging, "
+        "side-by-side comparison, usage and cost tracking."
+    ),
+    openapi_tags=[
+        {"name": "auth", "description": "Registration, login, tokens, OAuth."},
+        {"name": "user", "description": "Profile, password and provider API keys."},
+        {"name": "datasets", "description": "CSV upload and dataset management."},
+        {"name": "runs", "description": "Evaluation runs, results and export."},
+        {"name": "prompts", "description": "Prompt and version management."},
+        {"name": "models", "description": "Available LLM providers and models."},
+        {"name": "ws", "description": "Run progress streaming."},
+    ],
+)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[settings.FRONTEND_URL]
@@ -66,7 +87,11 @@ async def validate_config():
 async def add_security_headers(request: Request, call_next):
     request_id = str(uuid.uuid4())
     request.state.request_id = request_id
-    response = await call_next(request)
+    token = request_id_var.set(request_id)
+    try:
+        response = await call_next(request)
+    finally:
+        request_id_var.reset(token)
     response.headers["X-Request-ID"] = request_id
     response.headers["Strict-Transport-Security"] = (
         "max-age=31536000; includeSubDomains"
@@ -136,14 +161,14 @@ async def generic_exception_handler(request: Request, exc: Exception):
     )
 
 
-app.include_router(authRouter)
-app.include_router(userRouter)
-app.include_router(datasetsRouter)
-app.include_router(runsRouter)
-app.include_router(providerCredentialsRouter)
-app.include_router(modelsRouter)
-app.include_router(promptsRouter)
-app.include_router(wsRouter)
+app.include_router(authRouter, tags=["auth"])
+app.include_router(userRouter, tags=["user"])
+app.include_router(datasetsRouter, tags=["datasets"])
+app.include_router(runsRouter, tags=["runs"])
+app.include_router(providerCredentialsRouter, tags=["user"])
+app.include_router(modelsRouter, tags=["models"])
+app.include_router(promptsRouter, tags=["prompts"])
+app.include_router(wsRouter, tags=["ws"])
 
 
 @app.get("/")

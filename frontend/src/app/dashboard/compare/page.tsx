@@ -4,119 +4,49 @@ import React, { useState } from "react";
 import Link from "next/link";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { GitCompare, Search, ChevronDown, Check, PlayCircle } from "lucide-react";
+import { GitCompare, PlayCircle } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { getRunComparison, getRuns } from "@/api/run";
+import { useDebounced } from "@/libs/useDebounced";
 import Loader from "@/components/Loader";
+import SearchSelect from "@/components/SearchSelect";
 import { ComparisonRow, Run } from "@/types";
 
-function SearchableSelect({
+function RunPicker({
   value,
   onChange,
-  allRuns,
+  selectedLabel,
 }: {
   value: number | null;
   onChange: (id: number) => void;
-  allRuns: Run[];
+  selectedLabel?: string;
 }) {
-  const [isOpen, setIsOpen] = useState(false);
   const [search, setSearch] = useState("");
-  const dropdownRef = React.useRef<HTMLDivElement>(null);
-  const inputRef = React.useRef<HTMLInputElement>(null);
+  const debouncedSearch = useDebounced(search);
 
-  const { data: filteredRuns = [] } = useQuery({
-    queryKey: ["runs", search],
-    queryFn: () => getRuns(search),
+  const { data, isFetching } = useQuery({
+    queryKey: ["runs", "picker", debouncedSearch],
+    queryFn: () => getRuns({ search: debouncedSearch || undefined, limit: 50 }),
   });
 
-  const selectedRun = allRuns.find((r: Run) => r.id === value) || allRuns[0];
-
-  React.useEffect(() => {
-    function handleClickOutside(event: MouseEvent) {
-      if (
-        dropdownRef.current &&
-        !dropdownRef.current.contains(event.target as Node)
-      ) {
-        setIsOpen(false);
-      }
-    }
-    document.addEventListener("mousedown", handleClickOutside);
-    return () => document.removeEventListener("mousedown", handleClickOutside);
-  }, []);
-
-  React.useEffect(() => {
-    if (isOpen && inputRef.current) {
-      inputRef.current.focus();
-    }
-  }, [isOpen]);
-
   return (
-    <div className="relative" ref={dropdownRef}>
-      <button
-        type="button"
-        onClick={() => setIsOpen(!isOpen)}
-        className="bg-slate-950 border border-slate-800 rounded-lg text-xs text-white px-3 py-1.5 flex items-center gap-2 focus:outline-none focus:border-indigo-500 hover:border-slate-700 transition-colors"
-      >
-        <span>
-          {selectedRun
-            ? `${selectedRun.id} - ${selectedRun.model}`
-            : "Select run..."}
-        </span>
-        <ChevronDown className="h-3 w-3 text-slate-400" />
-      </button>
-
-      {isOpen && (
-        <div className="absolute right-0 mt-2 w-64 bg-slate-950 border border-slate-800 rounded-xl shadow-2xl z-50 overflow-hidden animate-in fade-in-50 zoom-in-95">
-          <div className="p-2 border-b border-slate-800/80">
-            <div className="relative flex items-center">
-              <Search className="absolute left-2.5 h-3.5 w-3.5 text-slate-400" />
-              <input
-                ref={inputRef}
-                type="text"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Search runs..."
-                className="w-full bg-slate-900 border border-slate-800 rounded-lg text-xs text-white pl-8 pr-3 py-1.5 focus:outline-none focus:border-indigo-500"
-              />
-            </div>
-          </div>
-          <div className="max-h-60 overflow-y-auto p-1 space-y-1">
-            {filteredRuns.length === 0 ? (
-              <div className="px-3 py-2 text-xs text-slate-500 text-center">
-                No runs found
-              </div>
-            ) : (
-              filteredRuns.map((r: Run) => (
-                <button
-                  key={r.id}
-                  type="button"
-                  onClick={() => {
-                    onChange(r.id);
-                    setIsOpen(false);
-                    setSearch("");
-                  }}
-                  className={`w-full text-left px-3 py-2 rounded-lg text-xs flex items-center justify-between transition-colors ${
-                    r.id === value
-                      ? "bg-indigo-600/20 text-indigo-300 font-medium border border-indigo-500/30"
-                      : "text-slate-300 hover:bg-slate-900 hover:text-white"
-                  }`}
-                >
-                  <div>
-                    <div className="font-mono">{r.id}</div>
-                    <div className="text-[10px] text-slate-400">
-                      {r.model} {r.datasetName ? `(${r.datasetName})` : ""}
-                    </div>
-                  </div>
-                  {r.id === value && (
-                    <Check className="h-3.5 w-3.5 text-indigo-400" />
-                  )}
-                </button>
-              ))
-            )}
-          </div>
-        </div>
-      )}
-    </div>
+    <SearchSelect
+      value={value}
+      onChange={onChange}
+      options={(data?.items ?? []).map((run) => ({
+        id: run.id,
+        label: `${run.id} - ${run.model}`,
+        hint: run.datasetName,
+      }))}
+      search={search}
+      onSearch={setSearch}
+      selectedLabel={selectedLabel}
+      loading={isFetching}
+      placeholder="Select run..."
+      searchPlaceholder="Search runs..."
+      ariaLabel="Select run"
+      className="w-44 sm:w-52"
+    />
   );
 }
 
@@ -190,16 +120,17 @@ const scoreText = (score: number | null | undefined) =>
   score != null ? Number(score).toFixed(1) : "N/A";
 
 export default function ComparePage() {
-  const { data: runs, isLoading } = useQuery({
-    queryKey: ["runs"],
-    queryFn: () => getRuns(),
+  const { data: runsPage, isLoading } = useQuery({
+    queryKey: ["runs", "recent"],
+    queryFn: () => getRuns({ limit: 50 }),
   });
+  const runs = React.useMemo(() => runsPage?.items ?? [], [runsPage]);
 
   const [runA, setRunA] = useState<number | null>(null);
   const [runB, setRunB] = useState<number | null>(null);
 
   React.useEffect(() => {
-    if (runs && runs.length > 0) {
+    if (runs.length > 0) {
       if (runA === null) setRunA(runs[0].id);
       if (runB === null) setRunB(runs.length > 1 ? runs[1].id : runs[0].id);
     }
@@ -215,7 +146,7 @@ export default function ComparePage() {
     return <Loader />;
   }
 
-  if (!runs || runs.length === 0) {
+  if (runs.length === 0) {
     return (
       <div className="space-y-6 animate-in fade-in-50 duration-500">
         <div>
@@ -344,7 +275,11 @@ export default function ComparePage() {
             <CardTitle className="text-base font-semibold text-white">
               Run A · baseline ({selectedRunA.id})
             </CardTitle>
-            <SearchableSelect value={runA} onChange={setRunA} allRuns={runs} />
+            <RunPicker
+              value={runA}
+              onChange={setRunA}
+              selectedLabel={`${selectedRunA.id} - ${selectedRunA.model}`}
+            />
           </CardHeader>
           <CardContent className="p-6 space-y-4">
             <div className="flex justify-between items-center bg-slate-950/60 p-4 rounded-xl border border-slate-800/60">
@@ -412,7 +347,11 @@ export default function ComparePage() {
             <CardTitle className="text-base font-semibold text-white">
               Run B · candidate ({selectedRunB.id})
             </CardTitle>
-            <SearchableSelect value={runB} onChange={setRunB} allRuns={runs} />
+            <RunPicker
+              value={runB}
+              onChange={setRunB}
+              selectedLabel={`${selectedRunB.id} - ${selectedRunB.model}`}
+            />
           </CardHeader>
           <CardContent className="p-6 space-y-4">
             <div className="flex justify-between items-center bg-slate-950/60 p-4 rounded-xl border border-slate-800/60">

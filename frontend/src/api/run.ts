@@ -1,13 +1,36 @@
 import { api } from "@/libs/api";
-import { RunComparison, RunData, TokenUsage, UsageSummary } from "@/types";
+import {
+  Paginated,
+  Run,
+  RunComparison,
+  RunData,
+  TokenUsage,
+  UsageSummary,
+} from "@/types";
+
+export interface RunListParams {
+  search?: string;
+  status?: string;
+  sort?: "created_at" | "avg_score";
+  order?: "asc" | "desc";
+  limit?: number;
+  offset?: number;
+}
 
 export async function createRun(data: RunData) {
   const response = await api.post("/api/runs/", data);
   return response.data;
 }
 
-export async function getRuns(search?: string) {
-  const response = await api.get("/api/runs/", { params: search ? { search } : {} });
+export async function getRuns(
+  params: RunListParams = {},
+): Promise<Paginated<Run>> {
+  const response = await api.get<Paginated<Run>>("/api/runs/", { params });
+  return response.data;
+}
+
+export async function getRun(runId: number): Promise<Run> {
+  const response = await api.get<Run>(`/api/runs/${runId}`);
   return response.data;
 }
 

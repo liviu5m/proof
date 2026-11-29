@@ -5,7 +5,7 @@ import tempfile
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "../src")))
 
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 from typer.testing import CliRunner
 
@@ -153,13 +153,15 @@ class TestCliRun:
         finally:
             os.unlink(csv_path)
 
-    @patch("src.llm.providers.genai.Client")
-    def test_run_with_mocked_llm(self, mock_genai_client):
-        mock_client = MagicMock()
-        mock_interaction = MagicMock()
-        mock_interaction.output_text = '{"answer": "Paris"}'
-        mock_client.aio.interactions.create = AsyncMock(return_value=mock_interaction)
-        mock_genai_client.return_value = mock_client
+    @patch("src.cli.judge_questions", new_callable=AsyncMock)
+    @patch("src.cli.run_tests", new_callable=AsyncMock)
+    def test_run_with_mocked_llm(self, mock_run_tests, mock_judge):
+        # The CLI calls runner with a fixed argument list; patching at the CLI
+        # boundary keeps this test about CLI wiring, not provider calls.
+        mock_run_tests.return_value = [
+            {"input": "What is the capital of France?", "response": '{"answer": "Paris"}'}
+        ]
+        mock_judge.return_value = [{"score": 5.0, "reason": "ok"}]
 
         csv_path = _make_csv(
             [
@@ -171,7 +173,7 @@ class TestCliRun:
                 app,
                 ["run", "--questions", csv_path, "--model", "gemini-3.5-flash-lite"],
             )
-            assert result.exit_code == 0
+            assert result.exit_code == 0, result.output
             assert "Score:" in result.output
         finally:
             os.unlink(csv_path)

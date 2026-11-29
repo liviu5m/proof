@@ -3,9 +3,15 @@
 import * as React from "react";
 import { Button } from "@/components/ui/button";
 import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
+import {
   Card,
   CardContent,
-  CardDescription,
   CardHeader,
   CardTitle,
 } from "@/components/ui/card";
@@ -34,12 +40,18 @@ import {
 import { useState } from "react";
 import { Dataset, ScorerWeights } from "@/types";
 import Loader from "@/components/Loader";
-import { useQueryClient } from "@tanstack/react-query";
+import Pagination from "@/components/Pagination";
+import { useDebounced } from "@/libs/useDebounced";
+import { keepPreviousData, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import Swal from "sweetalert2";
 
+const PAGE_SIZE = 10;
+
 export default function DatasetsPage() {
   const [searchQuery, setSearchQuery] = useState("");
+  const [offset, setOffset] = useState(0);
+  const debouncedSearch = useDebounced(searchQuery);
   const [showUpload, setShowUpload] = useState(false);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [datasetName, setDatasetName] = useState("");
@@ -51,6 +63,7 @@ export default function DatasetsPage() {
     semantic: 0.3,
   });
   const fileInputRef = React.useRef<HTMLInputElement>(null);
+  const triggerRef = React.useRef<HTMLButtonElement | null>(null);
   const queryClient = useQueryClient();
 
   const { data: user } = useQuery({
@@ -113,13 +126,23 @@ export default function DatasetsPage() {
   };
 
   const {
-    data: datasets,
+    data: page,
     isLoading,
+    isFetching,
     error: datasetsError,
   } = useQuery({
-    queryKey: ["datasets", searchQuery],
-    queryFn: () => getDatasets(searchQuery),
+    queryKey: ["datasets", debouncedSearch, offset],
+    queryFn: () =>
+      getDatasets({
+        searchQuery: debouncedSearch,
+        limit: PAGE_SIZE,
+        offset,
+      }),
+    placeholderData: keepPreviousData,
   });
+
+  const datasets = page?.items;
+  const total = page?.total ?? 0;
 
   if (datasetsError) {
     toast.error(
@@ -128,7 +151,6 @@ export default function DatasetsPage() {
     );
   }
 
-  console.log(datasets);
   return isLoading ? (
     <Loader />
   ) : (
@@ -144,7 +166,10 @@ export default function DatasetsPage() {
           </p>
         </div>
         <Button
-          onClick={() => setShowUpload(true)}
+          onClick={(event) => {
+            triggerRef.current = event.currentTarget;
+            setShowUpload(true);
+          }}
           className="gap-2 bg-lime-500 hover:bg-lime-400 text-slate-950 font-semibold shadow-lg shadow-lime-500/20 cursor-pointer transition-all"
         >
           <Upload className="h-4 w-4" /> Upload CSV
@@ -154,7 +179,7 @@ export default function DatasetsPage() {
         <CardHeader className="px-6 py-5 border-b border-slate-800/30">
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
             <CardTitle className="text-lg font-semibold text-white">
-              Datasets ({datasets ? datasets.length : 0})
+              Datasets ({total})
             </CardTitle>
             <div className="flex items-center gap-2">
               <div className="relative">
@@ -162,7 +187,10 @@ export default function DatasetsPage() {
                 <Input
                   placeholder="Search datasets..."
                   value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
+                  onChange={(e) => {
+                    setSearchQuery(e.target.value);
+                    setOffset(0);
+                  }}
                   className="pl-10 w-full sm:w-64 bg-slate-950/60 border-slate-800/50 text-white placeholder-slate-500 focus-visible:border-lime-500 focus-visible:ring-lime-500/20"
                 />
               </div>
@@ -211,7 +239,7 @@ export default function DatasetsPage() {
                     <TableHead className="text-xs font-semibold text-slate-400 uppercase tracking-wider">
                       Items
                     </TableHead>
-                    <TableHead className="text-xs font-semibold text-slate-400 uppercase tracking-wider">
+                    <TableHead className="hidden text-xs font-semibold text-slate-400 uppercase tracking-wider md:table-cell">
                       Hash (8)
                     </TableHead>
                     <TableHead className="text-xs font-semibold text-slate-400 uppercase tracking-wider">
@@ -242,7 +270,7 @@ export default function DatasetsPage() {
                           {dataset.item_count} items
                         </Badge>
                       </TableCell>
-                      <TableCell className="font-mono text-sm text-slate-400">
+                      <TableCell className="hidden font-mono text-sm text-slate-400 md:table-cell">
                         {dataset.hash.slice(0, 8)}
                       </TableCell>
                       <TableCell className="text-sm text-slate-400">
@@ -253,9 +281,13 @@ export default function DatasetsPage() {
                           <Button
                             variant="ghost"
                             size="icon"
-                            onClick={() => setViewingDataset(dataset)}
+                            onClick={(event) => {
+                              triggerRef.current = event.currentTarget;
+                              setViewingDataset(dataset);
+                            }}
                             className="h-8 w-8 text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
                             title="View"
+                            aria-label={`View dataset ${dataset.name}`}
                           >
                             <Eye className="h-4 w-4" />
                           </Button>
@@ -265,13 +297,15 @@ export default function DatasetsPage() {
                             onClick={() => handleDownload(dataset.id)}
                             className="h-8 w-8 text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
                             title="Download"
+                            aria-label={`Download dataset ${dataset.name}`}
                           >
                             <Download className="h-4 w-4" />
                           </Button>
                           <Button
                             variant="ghost"
                             size="icon"
-                            onClick={() => {
+                            onClick={(event) => {
+                              triggerRef.current = event.currentTarget;
                               setWeightsDraft(
                                 dataset.scorer_weights ?? {
                                   rule: 0.3,
@@ -283,6 +317,7 @@ export default function DatasetsPage() {
                             }}
                             className="h-8 w-8 text-slate-400 hover:text-white hover:bg-slate-800 cursor-pointer"
                             title="Scorer weights"
+                            aria-label={`Edit scorer weights for ${dataset.name}`}
                           >
                             <SlidersHorizontal className="h-4 w-4" />
                           </Button>
@@ -307,6 +342,7 @@ export default function DatasetsPage() {
                             }}
                             className="h-8 w-8 text-slate-400 hover:text-red-400 hover:bg-slate-800 cursor-pointer"
                             title="Delete"
+                            aria-label={`Delete dataset ${dataset.name}`}
                           >
                             <Trash className="h-4 w-4" />
                           </Button>
@@ -318,22 +354,40 @@ export default function DatasetsPage() {
               </Table>
             </div>
           )}
+          <Pagination
+            total={total}
+            limit={PAGE_SIZE}
+            offset={offset}
+            onChange={setOffset}
+            loading={isFetching}
+          />
         </CardContent>
       </Card>
 
       {viewingDataset && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm animate-in fade-in-0 duration-200">
-          <Card className="w-full max-w-lg mx-4 bg-slate-900 border-slate-800 shadow-2xl">
-            <CardHeader>
-              <CardTitle className="text-xl font-semibold text-white">
+        <Dialog
+          open
+          onOpenChange={(open) => {
+            if (!open) setViewingDataset(null);
+          }}
+        >
+          <DialogContent
+            onCloseAutoFocus={(event) => {
+              event.preventDefault();
+              triggerRef.current?.focus();
+            }}
+            className="max-w-lg border-slate-800 bg-slate-900"
+          >
+            <DialogHeader>
+              <DialogTitle className="text-xl font-semibold text-white">
                 Dataset Details: {viewingDataset.name}
-              </CardTitle>
-              <CardDescription className="text-slate-400">
+              </DialogTitle>
+              <DialogDescription className="text-slate-400">
                 ID: {viewingDataset.id} • Created:{" "}
                 {formatDate(viewingDataset.createdAt)}
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-4">
+              </DialogDescription>
+            </DialogHeader>
+            <div className="space-y-4">
               <div className="space-y-2 text-sm text-slate-300">
                 <div className="flex justify-between py-1 border-b border-slate-800">
                   <span className="text-slate-400">Total Items:</span>
@@ -369,24 +423,35 @@ export default function DatasetsPage() {
                   Close
                 </Button>
               </div>
-            </CardContent>
-          </Card>
-        </div>
+            </div>
+          </DialogContent>
+        </Dialog>
       )}
 
       {weightsTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm animate-in fade-in-0 duration-200">
-          <Card className="w-full max-w-md mx-4 bg-slate-900 border-slate-800 shadow-2xl">
-            <CardHeader>
-              <CardTitle className="text-xl font-semibold text-white">
+        <Dialog
+          open
+          onOpenChange={(open) => {
+            if (!open) setWeightsTarget(null);
+          }}
+        >
+          <DialogContent
+            onCloseAutoFocus={(event) => {
+              event.preventDefault();
+              triggerRef.current?.focus();
+            }}
+            className="max-w-md border-slate-800 bg-slate-900"
+          >
+            <DialogHeader>
+              <DialogTitle className="text-xl font-semibold text-white">
                 Scorer weights: {weightsTarget.name}
-              </CardTitle>
-              <CardDescription className="text-slate-400">
+              </DialogTitle>
+              <DialogDescription className="text-slate-400">
                 Default blend for runs on this dataset. A run can still override
                 it.
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-4">
+              </DialogDescription>
+            </DialogHeader>
+            <div className="space-y-4">
               <div className="space-y-4">
                 {(
                   [
@@ -459,23 +524,34 @@ export default function DatasetsPage() {
                   {isSavingWeights ? "Saving..." : "Save weights"}
                 </Button>
               </div>
-            </CardContent>
-          </Card>
-        </div>
+            </div>
+          </DialogContent>
+        </Dialog>
       )}
 
       {showUpload && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-sm animate-in fade-in-0 duration-200">
-          <Card className="w-full max-w-md mx-4 bg-slate-900 border-slate-800 shadow-2xl">
-            <CardHeader className="space-y-1">
-              <CardTitle className="text-xl font-semibold text-white">
+        <Dialog
+          open
+          onOpenChange={(open) => {
+            if (!open) setShowUpload(false);
+          }}
+        >
+          <DialogContent
+            onCloseAutoFocus={(event) => {
+              event.preventDefault();
+              triggerRef.current?.focus();
+            }}
+            className="max-w-md border-slate-800 bg-slate-900"
+          >
+            <DialogHeader className="space-y-1">
+              <DialogTitle className="text-xl font-semibold text-white">
                 Upload CSV Dataset
-              </CardTitle>
-              <CardDescription className="text-slate-400">
+              </DialogTitle>
+              <DialogDescription className="text-slate-400">
                 Drag and drop or click to select a CSV file
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-4">
+              </DialogDescription>
+            </DialogHeader>
+            <div className="space-y-4">
               <form
                 onSubmit={(e) => {
                   e.preventDefault();
@@ -548,9 +624,9 @@ export default function DatasetsPage() {
                   </Button>
                 </div>
               </form>
-            </CardContent>
-          </Card>
-        </div>
+            </div>
+          </DialogContent>
+        </Dialog>
       )}
     </div>
   );

@@ -1,5 +1,11 @@
 import { api } from "@/libs/api";
-import { ScorerWeights } from "@/types";
+import { Dataset, Paginated, ScorerWeights } from "@/types";
+
+export interface DatasetListParams {
+  searchQuery?: string;
+  limit?: number;
+  offset?: number;
+}
 
 export async function createDataset(formData: FormData) {
   const repsonse = await api.post("/api/dataset", formData, {
@@ -10,13 +16,13 @@ export async function createDataset(formData: FormData) {
   return repsonse.data;
 }
 
-export async function getDatasets(searchQuery: string) {
-  const repsonse = await api.get("/api/dataset", {
-    params: {
-      searchQuery,
-    },
+export async function getDatasets(
+  params: DatasetListParams = {},
+): Promise<Paginated<Dataset>> {
+  const response = await api.get<Paginated<Dataset>>("/api/dataset", {
+    params,
   });
-  return repsonse.data;
+  return response.data;
 }
 
 export async function updateDatasetScorerWeights(

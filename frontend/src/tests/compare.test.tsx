@@ -58,6 +58,8 @@ const mockRuns = [
   },
 ];
 
+const runPage = { items: mockRuns, total: mockRuns.length, limit: 50, offset: 0 };
+
 describe("ComparePage", () => {
   beforeEach(() => {
     queryClient.clear();
@@ -72,7 +74,9 @@ describe("ComparePage", () => {
   });
 
   it("renders without crashing with empty runs", async () => {
-    mockGet.mockResolvedValue({ data: [] });
+    mockGet.mockResolvedValue({
+      data: { items: [], total: 0, limit: 50, offset: 0 },
+    });
     render(<ComparePage />);
     await waitFor(() =>
       expect(screen.getByText(/no runs available for comparison/i)).toBeInTheDocument()
@@ -80,13 +84,13 @@ describe("ComparePage", () => {
   });
 
   it("renders without crashing with runs data", async () => {
-    mockGet.mockResolvedValue({ data: mockRuns });
+    mockGet.mockResolvedValue({ data: runPage });
     render(<ComparePage />);
     await waitFor(() => expect(screen.getByText(/compare/i)).toBeInTheDocument());
   });
 
   it("renders run selector buttons", async () => {
-    mockGet.mockResolvedValue({ data: mockRuns });
+    mockGet.mockResolvedValue({ data: runPage });
     render(<ComparePage />);
     await waitFor(() =>
       expect(screen.getAllByRole("button").length).toBeGreaterThan(0)
@@ -129,7 +133,7 @@ describe("ComparePage", () => {
     };
     mockGet.mockImplementation((url: string) =>
       Promise.resolve({
-        data: url.includes("/compare") ? comparison : mockRuns,
+        data: url.includes("/compare") ? comparison : runPage,
       }),
     );
 

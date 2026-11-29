@@ -1,19 +1,22 @@
 import csv
 import io
 import json
+import logging
 from datetime import UTC, datetime, timedelta
 from difflib import unified_diff
 from typing import Any, Literal, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel
-from sqlalchemy import case, desc, func
+from sqlalchemy import String, asc, case, desc, func, or_
+from sqlalchemy import cast as sa_cast
 from sqlmodel import Session, select
 
 from src.config import settings
-from src.db import SessionDep, supabase
+from src.db import SessionDep, engine, supabase
 from src.deps import get_llm_provider
 from src.judge import judge_questions
+from src.logs import run_id as run_id_var
 from src.models import (
     Datasets,
     PromptRegistry,
@@ -25,6 +28,7 @@ from src.models import (
     Users,
 )
 from src.rate_limit import check_concurrent_run, rate_limit_runs, release_concurrent_run
+from src.routes.ws import spawn
 from src.runner import run_tests
 from src.utils import (
     get_current_user,
@@ -175,20 +179,6 @@ async def createRun(
         payload.scorer_weights
     ) or validate_scorer_weights(dataset.scorer_weights)
     await check_concurrent_run(user.id)
-    provider = get_llm_provider(
-        provider=payload.provider,
-        user_id=user.id,
-        session=session,
-        ollama_base_url=payload.ollama_base_url,
-        model=payload.model,
-    )
-    provider_judge = get_llm_provider(
-        provider=payload.judge_provider,
-        user_id=user.id,
-        session=session,
-        ollama_base_url=payload.ollama_base_url_judge,
-        model=payload.judge_model,
-    )
 
     run = Runs(
         dataset_id=payload.dataset_id,
@@ -206,135 +196,234 @@ async def createRun(
     session.add(run)
     session.commit()
     session.refresh(run)
+
+    spawn(
+        _execute_run(
+            run_id=cast(int, run.id),
+            user_id=cast(int, user.id),
+            rows_as_dicts=[r.model_dump() for r in valid_rows],
+            rows=valid_rows,
+            system_prompt=clean_system_prompt,
+            model=payload.model,
+            provider_name=payload.provider,
+            judge_model=clean_judge_model,
+            judge_provider=payload.judge_provider,
+            ollama_base_url=payload.ollama_base_url,
+            ollama_base_url_judge=payload.ollama_base_url_judge,
+            scorer_weights=scorer_weights,
+        )
+    )
+    return {"run_id": run.id, "status": "Pending"}
+
+
+logger = logging.getLogger("proof.runs")
+
+
+async def _execute_run(
+    *,
+    run_id: int,
+    user_id: int,
+    rows_as_dicts: list[dict],
+    rows: list,
+    system_prompt: str,
+    model: str,
+    provider_name: str,
+    judge_model: str,
+    judge_provider: str,
+    ollama_base_url: str | None,
+    ollama_base_url_judge: str | None,
+    scorer_weights: dict[str, float] | None,
+) -> None:
+    """Run an evaluation in the background so createRun can return the run id at once.
+
+    Uses its own session: the request session is closed once the response is sent.
+    """
+    token = run_id_var.set(run_id)
     try:
-        rows_as_dicts = [r.model_dump() for r in valid_rows]
+        with Session(engine) as session:
+            run = session.get(Runs, run_id)
+            if run is None:
+                return
+            run.status = "Running"
+            session.add(run)
+            session.commit()
+
+            provider = get_llm_provider(
+                provider=provider_name,
+                user_id=user_id,
+                session=session,
+                ollama_base_url=ollama_base_url,
+                model=model,
+            )
+            provider_judge = get_llm_provider(
+                provider=judge_provider,
+                user_id=user_id,
+                session=session,
+                ollama_base_url=ollama_base_url_judge,
+                model=judge_model,
+            )
+
         data = await run_tests(
-            rows_as_dicts, clean_system_prompt, payload.model, provider, run.id, user.id
+            rows_as_dicts, system_prompt, model, provider, run_id, user_id
         )
         scores = await judge_questions(
-            data, clean_judge_model, provider_judge, scorer_weights
+            data,
+            judge_model,
+            provider_judge,
+            scorer_weights,
+            run_id=run_id,
+            user_id=user_id,
         )
+
+        logger.info("run completed: %s items", len(data))
+        avg_score = sum(s["score"] for s in scores) / len(scores) if scores else 0.0
+        all_responses = data + scores
+        total_prompt = sum(r.get("input_tokens", 0) or 0 for r in all_responses)
+        total_completion = sum(r.get("output_tokens", 0) or 0 for r in all_responses)
+        total_cost = sum(r.get("cost_usd", 0) or 0 for r in all_responses)
+        total_cached = sum(r.get("cached_tokens", 0) or 0 for r in all_responses)
+        total_reasoning = sum(r.get("reasoning_tokens", 0) or 0 for r in all_responses)
+        total_latency = sum(r.get("latency_s", 0.0) or 0.0 for r in all_responses)
+        total_attempts = sum(r.get("attempts", 0) or 0 for r in all_responses)
+        usage_estimated = any(r.get("usage_estimated") for r in all_responses)
+        first_with_price: dict = next(
+            (r for r in all_responses if r.get("input_cost_per_1m") is not None), {}
+        )
+
+        from decimal import Decimal
+
+        token_usage = TokenUsage(
+            run_id=run_id,
+            model=model,
+            provider=provider_name,
+            prompt_tokens=total_prompt,
+            completion_tokens=total_completion,
+            cost_usd=Decimal(str(total_cost)) if total_cost else None,
+            input_cost_per_1m=Decimal(str(first_with_price.get("input_cost_per_1m")))
+            if first_with_price.get("input_cost_per_1m")
+            else None,
+            output_cost_per_1m=Decimal(str(first_with_price.get("output_cost_per_1m")))
+            if first_with_price.get("output_cost_per_1m")
+            else None,
+            cached_tokens=total_cached,
+            reasoning_tokens=total_reasoning,
+            total_latency_s=total_latency,
+            total_attempts=total_attempts,
+            usage_estimated=usage_estimated,
+        )
+
+        with Session(engine) as session:
+            run = session.get(Runs, run_id)
+            if run is None:
+                return
+            run.status = "Completed"
+            run.avg_score = avg_score
+            run.total = len(data)
+            session.add(run)
+            session.add(token_usage)
+            for idx, (row, result, score) in enumerate(
+                zip(rows, data, scores, strict=False)
+            ):
+                session.add(
+                    Results(
+                        run_id=run_id,
+                        idx=idx,
+                        question=row.input,
+                        expected=row.expected,
+                        response=result.get("response"),
+                        score=score["score"],
+                        reason=score["reason"],
+                    )
+                )
+            session.commit()
+    except Exception as e:
+        logger.exception("run failed: %s: %s", type(e).__name__, e)
+        with Session(engine) as session:
+            failed = session.get(Runs, run_id)
+            if failed is not None:
+                failed.status = "Failed"
+                session.add(failed)
+                session.commit()
     finally:
-        await release_concurrent_run(user.id)
-    avg_score = sum(s["score"] for s in scores) / len(scores) if scores else 0.0
-    run.status = "Completed"
-    run.avg_score = avg_score
-    run.total = len(data)
-    session.add(run)
-    session.commit()
-    session.refresh(run)
-
-    assert run.id is not None, "Run ID should not be None after commit"
-
-    # Aggregate token usage from runner + judge responses
-    all_responses = data + scores
-    total_prompt = sum(r.get("input_tokens", 0) or 0 for r in all_responses)
-    total_completion = sum(r.get("output_tokens", 0) or 0 for r in all_responses)
-    total_cost = sum(r.get("cost_usd", 0) or 0 for r in all_responses)
-    total_cached = sum(r.get("cached_tokens", 0) or 0 for r in all_responses)
-    total_reasoning = sum(r.get("reasoning_tokens", 0) or 0 for r in all_responses)
-    total_latency = sum(r.get("latency_s", 0.0) or 0.0 for r in all_responses)
-    total_attempts = sum(r.get("attempts", 0) or 0 for r in all_responses)
-    usage_estimated = any(r.get("usage_estimated") for r in all_responses)
-
-    # Get prices used (from first response that has them)
-    first_with_price: dict = next(
-        (r for r in all_responses if r.get("input_cost_per_1m") is not None), {}
-    )
-
-    from decimal import Decimal
-
-    token_usage = TokenUsage(
-        run_id=run.id,
-        model=payload.model,
-        provider=payload.provider,
-        prompt_tokens=total_prompt,
-        completion_tokens=total_completion,
-        cost_usd=Decimal(str(total_cost)) if total_cost else None,
-        input_cost_per_1m=Decimal(str(first_with_price.get("input_cost_per_1m")))
-        if first_with_price.get("input_cost_per_1m")
-        else None,
-        output_cost_per_1m=Decimal(str(first_with_price.get("output_cost_per_1m")))
-        if first_with_price.get("output_cost_per_1m")
-        else None,
-        cached_tokens=total_cached,
-        reasoning_tokens=total_reasoning,
-        total_latency_s=total_latency,
-        total_attempts=total_attempts,
-        usage_estimated=usage_estimated,
-    )
-    session.add(token_usage)
-
-    for idx, (row, result, score) in enumerate(
-        zip(valid_rows, data, scores, strict=False)
-    ):
-        res = Results(
-            run_id=run.id,  # type: ignore[arg-type]
-            idx=idx,
-            question=row.input,
-            expected=row.expected,
-            response=result.get("response"),
-            score=score["score"],
-            reason=score["reason"],
-        )
-        session.add(res)
-    session.commit()
-
-    return {
-        "run_id": run.id,
-        "avg_score": avg_score,
-        "total": len(data),
-        "status": "completed",
-    }
+        run_id_var.reset(token)
+        await release_concurrent_run(user_id)
 
 
 @router.get("/")
 async def getRuns(
     search: str | None = None,
+    status: str | None = None,
+    sort: Literal["created_at", "avg_score"] = "created_at",
+    order: Literal["asc", "desc"] = "desc",
+    limit: int = 20,
+    offset: int = 0,
     session: SessionDep = None,  # type: ignore
     user: Users = Depends(get_current_user),
     _: Users = Depends(require_viewer),
 ):
-    runs_stmt = (
-        select(Runs, Datasets.name)
-        .join(Datasets)
-        .where(Datasets.deleted_at == None)
-        .where(Runs.deleted_at == None)
-    )
-    if user.role != ProofUserRole.ADMIN:
-        runs_stmt = runs_stmt.where(Datasets.user_id == user.id)
-    if search:
-        from sqlalchemy import String, cast, or_
+    limit = max(1, min(limit, 100))
+    offset = max(0, offset)
 
-        runs_stmt = runs_stmt.where(
+    filters = [Datasets.deleted_at == None, Runs.deleted_at == None]
+    if user.role != ProofUserRole.ADMIN:
+        filters.append(Datasets.user_id == user.id)
+    if search:
+        filters.append(
             or_(
                 Datasets.name.ilike(f"%{search}%"),  # type: ignore[attr-defined]
                 Runs.model.ilike(f"%{search}%"),  # type: ignore[attr-defined]
-                cast(Runs.id, String).ilike(f"%{search}%"),
+                sa_cast(Runs.id, String).ilike(f"%{search}%"),
             )
         )
-    runs_stmt = runs_stmt.order_by(desc(Runs.created_at))  # type: ignore[arg-type]
-    runs = session.exec(runs_stmt).all()
+    if status:
+        filters.append(Runs.status == status)
+
+    total = session.exec(
+        select(func.count()).select_from(Runs).join(Datasets).where(*filters)
+    ).one()
+
+    sort_col = Runs.avg_score if sort == "avg_score" else Runs.created_at
+    runs = session.exec(
+        select(Runs, Datasets.name)
+        .join(Datasets)
+        .where(*filters)
+        .order_by(asc(sort_col) if order == "asc" else desc(sort_col), desc(Runs.id))  # type: ignore[arg-type]
+        .offset(offset)
+        .limit(limit)
+    ).all()
+
+    # one query for all costs instead of one HTTP request per run
+    run_ids = [run.id for run, _ in runs]
+    cost_by_run: dict[int, float] = {}
+    priced: set[int] = set()
+    if run_ids:
+        usage_rows = session.exec(
+            select(TokenUsage).where(TokenUsage.run_id.in_(run_ids))
+        ).all()
+        for row in usage_rows:
+            priced.add(row.run_id)
+            if row.cost_usd is not None:
+                cost_by_run[row.run_id] = cost_by_run.get(row.run_id, 0.0) + float(
+                    row.cost_usd
+                )
 
     summaries = _prompt_version_summaries(session, [run for run, _ in runs])
-    response = []
+    items = []
     for run, dataset_name in runs:
-        results_stmt = (
-            select(Results)
-            .where(Results.run_id == run.id, Results.deleted_at == None)
-            .order_by(Results.idx)  # type: ignore[arg-type]
-        )
-        results = session.exec(results_stmt).all()
-
-        response.append(
+        items.append(
             {
                 **run.model_dump(),
                 "prompt_version": _summary_for(summaries, run),
                 "datasetName": dataset_name,
-                "results": [r.model_dump() for r in results],
+                "cost_usd": cost_by_run.get(run.id),  # type: ignore[arg-type]
+                "pricing": "estimated"
+                if run.id in cost_by_run
+                else "unknown"
+                if run.id in priced
+                else None,
             }
         )
-    return response
+    return {"items": items, "total": total, "limit": limit, "offset": offset}
 
 
 @router.get("/usage")
@@ -637,9 +726,14 @@ async def compare_runs(
 async def get_run(
     run_id: int,
     session: SessionDep,
+    limit: int | None = None,
+    offset: int = 0,
     user: Users = Depends(get_current_user),
     _: Users = Depends(require_viewer),
 ):
+    """Run detail. Results are returned whole unless `limit` asks for a window."""
+    limit = None if limit is None else max(1, min(limit, 500))
+    offset = max(0, offset)
     run = session.get(Runs, run_id)
     if not run or run.deleted_at is not None:
         raise HTTPException(
@@ -665,6 +759,8 @@ async def get_run(
         )
         .order_by(Results.idx)  # type: ignore[arg-type]
     )
+    if limit is not None:
+        results_stmt = results_stmt.offset(offset).limit(limit)
     results = session.exec(results_stmt).all()
 
     return {
@@ -672,6 +768,9 @@ async def get_run(
         "prompt_version": _summary_for(_prompt_version_summaries(session, [run]), run),
         "datasetName": dataset.name,
         "results": [r.model_dump() for r in results],
+        "results_total": run.total,
+        "limit": limit,
+        "offset": offset,
     }
 
 

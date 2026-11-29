@@ -1,6 +1,12 @@
 FROM node:20-alpine AS builder
 WORKDIR /app
 
+# Baked in at build time; .env* is dockerignored.
+ARG NEXT_PUBLIC_API_URL=http://localhost:8000
+ARG NEXT_PUBLIC_WS_URL=ws://localhost:8000/ws
+ENV NEXT_PUBLIC_API_URL=$NEXT_PUBLIC_API_URL \
+    NEXT_PUBLIC_WS_URL=$NEXT_PUBLIC_WS_URL
+
 COPY package.json package-lock.json* ./
 RUN npm ci --legacy-peer-deps
 
