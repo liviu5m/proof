@@ -94,4 +94,7 @@ uv.lock
 
 # Test database
 test.db
+.git
 
+.agents/**
+.claude/**

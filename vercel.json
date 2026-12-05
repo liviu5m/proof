@@ -1,6 +1,5 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "framework": "services",
   "services": {
     "frontend": {
       "root": "frontend/",
@@ -13,7 +12,18 @@
     }
   },
   "rewrites": [
+    { "source": "/healthz", "destination": { "service": "backend" } },
+    { "source": "/readyz", "destination": { "service": "backend" } },
+    { "source": "/ws", "destination": { "service": "backend" } },
     { "source": "/api/(.*)", "destination": { "service": "backend" } },
     { "source": "/(.*)", "destination": { "service": "frontend" } }
-  ]
+  ],
+  "daemons": {
+    "worker": {
+      "root": "backend/",
+      "entrypoint": "Dockerfile.worker",
+      "instances": { "iad1": 1 },
+      "terminationGracePeriodSeconds": 120
+    }
+  }
 }

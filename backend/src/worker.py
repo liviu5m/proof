@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import signal
 
 from src.executor import execute_run, mark_stale_runs_failed
 from src.job_queue import ack, claim, recover
@@ -18,7 +19,14 @@ async def main() -> None:
     if stale:
         logger.warning("marked %d stale run(s) failed", stale)
     logger.info("worker ready")
-    while True:
+
+    # a rollout sends SIGTERM: finish the claimed job, then exit
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        loop.add_signal_handler(sig, stop.set)
+
+    while not stop.is_set():
         job = await claim()
         if job is None:
             await asyncio.sleep(2)
