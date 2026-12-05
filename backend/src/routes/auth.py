@@ -1,7 +1,7 @@
 import os
 from datetime import UTC, datetime, timedelta
 
-import requests
+import httpx
 from dotenv import load_dotenv
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from fastapi.responses import RedirectResponse
@@ -262,7 +262,7 @@ async def google(response: Response):
 
 
 @router.get("/google/callback")
-def google_callback(code: str, session: SessionDep, response: Response):
+async def google_callback(code: str, session: SessionDep, response: Response):
     token_url = "https://oauth2.googleapis.com/token"
     token_data = {
         "code": code,
@@ -272,21 +272,22 @@ def google_callback(code: str, session: SessionDep, response: Response):
         "grant_type": "authorization_code",
     }
 
-    token_res = requests.post(token_url, data=token_data)
-    if token_res.status_code != 200:
-        raise HTTPException(
-            status_code=400, detail="Failed to fetch tokens from Google"
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        token_res = await client.post(token_url, data=token_data)
+        if token_res.status_code != 200:
+            raise HTTPException(
+                status_code=400, detail="Failed to fetch tokens from Google"
+            )
+
+        tokens = token_res.json()
+        access_token = tokens.get("access_token")
+
+        user_info_url = "https://www.googleapis.com/oauth2/v3/userinfo"
+        user_res = await client.get(
+            user_info_url, headers={"Authorization": f"Bearer {access_token}"}
         )
-
-    tokens = token_res.json()
-    access_token = tokens.get("access_token")
-
-    user_info_url = "https://www.googleapis.com/oauth2/v3/userinfo"
-    user_res = requests.get(
-        user_info_url, headers={"Authorization": f"Bearer {access_token}"}
-    )
-    if user_res.status_code != 200:
-        raise HTTPException(status_code=400, detail="Failed to fetch user info")
+        if user_res.status_code != 200:
+            raise HTTPException(status_code=400, detail="Failed to fetch user info")
 
     user_info = user_res.json()
     email = user_info.get("email")

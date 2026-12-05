@@ -39,3 +39,12 @@ services:
       timeout: 5s
       retries: 5
       start_period: 30s
+  worker:
+    build: ./backend
+    command: python -m src.worker
+    env_file:
+      - ./backend/.env
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped

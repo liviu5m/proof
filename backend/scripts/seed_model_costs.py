@@ -2,7 +2,6 @@
 """Seed ModelCatalog costs from LiteLLM snapshot.
 Only updates EXISTING models — never adds new ones."""
 import json
-import re
 from decimal import Decimal
 from pathlib import Path
 

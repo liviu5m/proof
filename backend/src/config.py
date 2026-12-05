@@ -18,6 +18,8 @@ class Settings(BaseSettings):
     LOG_LEVEL: str = "INFO"
     MAX_CONCURRENT_RUNS: int = 5
     REDIS_URL: str = "redis://localhost:6379/0"
+    STORAGE_DRIVER: str = "supabase"
+    STORAGE_BUCKET: str = "datasets"
     RATE_LIMIT_RUNS_PER_MIN: int = 30
     RATE_LIMIT_DATASETS_PER_MIN: int = 30
     OPENAI_API_KEY: str | None = None

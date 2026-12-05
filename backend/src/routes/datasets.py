@@ -9,9 +9,10 @@ from pydantic import BaseModel
 from sqlalchemy import desc, func
 from sqlmodel import select
 
-from src.db import SessionDep, supabase
+from src.db import SessionDep
 from src.models import Datasets, Users
 from src.rate_limit import rate_limit_datasets
+from src.storage import get_storage
 from src.utils import (
     get_current_user,
     require_member,
@@ -94,11 +95,7 @@ async def createDataset(
     file_id = uuid.uuid4().hex[:8]
     file_path = f"{user.id}/{file_id}_{file.filename}"
 
-    supabase.storage.from_("datasets").upload(
-        path=file_path,
-        file=contents,
-        file_options={"content-type": "text/csv", "upsert": "true"},
-    )
+    await get_storage().upload(file_path, contents)
 
     assert user.id is not None, "User ID should not be None for authenticated user"
     dataset = Datasets(
@@ -233,10 +230,7 @@ async def downloadDataset(
     if dataset is None:
         return {"error": "Dataset not found"}
     try:
-        res = supabase.storage.from_("datasets").create_signed_url(
-            dataset.source_path, 3600
-        )
-        url = res.get("signedURL") or res.get("signedUrl")
+        url = await get_storage().signed_url(dataset.source_path, 3600)
         return {"url": url}
     except Exception as e:
         return {"error": str(e)}

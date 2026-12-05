@@ -13,10 +13,9 @@ from sqlalchemy import cast as sa_cast
 from sqlmodel import Session, select
 
 from src.config import settings
-from src.db import SessionDep, engine, supabase
-from src.deps import get_llm_provider
-from src.judge import judge_questions
-from src.logs import run_id as run_id_var
+from src.db import SessionDep
+from src.executor import execute_run
+from src.job_queue import enqueue
 from src.models import (
     Datasets,
     PromptRegistry,
@@ -27,9 +26,9 @@ from src.models import (
     TokenUsage,
     Users,
 )
-from src.rate_limit import check_concurrent_run, rate_limit_runs, release_concurrent_run
+from src.rate_limit import check_concurrent_run, rate_limit_runs
 from src.routes.ws import spawn
-from src.runner import run_tests
+from src.storage import get_storage
 from src.utils import (
     get_current_user,
     require_member,
@@ -142,7 +141,7 @@ async def createRun(
             status_code=403, detail={"error": "Not your dataset", "code": "forbidden"}
         )
     try:
-        file_bytes = supabase.storage.from_("datasets").download(dataset.source_path)
+        file_bytes = await get_storage().download(dataset.source_path)
         csv_file = io.StringIO(file_bytes.decode("utf-8"))
         reader = csv.DictReader(csv_file)
         rows = list(reader)
@@ -167,7 +166,7 @@ async def createRun(
             status_code=400, detail={"errors": header_errors, "code": "invalid_headers"}
         )
 
-    valid_rows, row_errors = validate_csv_rows(rows)
+    _, row_errors = validate_csv_rows(rows)
     if row_errors:
         raise HTTPException(
             status_code=400, detail={"errors": row_errors, "code": "invalid_rows"}
@@ -196,157 +195,20 @@ async def createRun(
     session.add(run)
     session.commit()
     session.refresh(run)
+    job = {
+        "run_id": run.id,
+        "user_id": user.id,
+        "ollama_base_url": payload.ollama_base_url,
+        "ollama_base_url_judge": payload.ollama_base_url_judge,
+    }
+    if await enqueue(job):
+        return {"run_id": run.id, "status": "Queued"}
 
-    spawn(
-        _execute_run(
-            run_id=cast(int, run.id),
-            user_id=cast(int, user.id),
-            rows_as_dicts=[r.model_dump() for r in valid_rows],
-            rows=valid_rows,
-            system_prompt=clean_system_prompt,
-            model=payload.model,
-            provider_name=payload.provider,
-            judge_model=clean_judge_model,
-            judge_provider=payload.judge_provider,
-            ollama_base_url=payload.ollama_base_url,
-            ollama_base_url_judge=payload.ollama_base_url_judge,
-            scorer_weights=scorer_weights,
-        )
-    )
+    spawn(execute_run(run.id, payload.ollama_base_url, payload.ollama_base_url_judge))
     return {"run_id": run.id, "status": "Pending"}
 
 
 logger = logging.getLogger("proof.runs")
-
-
-async def _execute_run(
-    *,
-    run_id: int,
-    user_id: int,
-    rows_as_dicts: list[dict],
-    rows: list,
-    system_prompt: str,
-    model: str,
-    provider_name: str,
-    judge_model: str,
-    judge_provider: str,
-    ollama_base_url: str | None,
-    ollama_base_url_judge: str | None,
-    scorer_weights: dict[str, float] | None,
-) -> None:
-    """Run an evaluation in the background so createRun can return the run id at once.
-
-    Uses its own session: the request session is closed once the response is sent.
-    """
-    token = run_id_var.set(run_id)
-    try:
-        with Session(engine) as session:
-            run = session.get(Runs, run_id)
-            if run is None:
-                return
-            run.status = "Running"
-            session.add(run)
-            session.commit()
-
-            provider = get_llm_provider(
-                provider=provider_name,
-                user_id=user_id,
-                session=session,
-                ollama_base_url=ollama_base_url,
-                model=model,
-            )
-            provider_judge = get_llm_provider(
-                provider=judge_provider,
-                user_id=user_id,
-                session=session,
-                ollama_base_url=ollama_base_url_judge,
-                model=judge_model,
-            )
-
-        data = await run_tests(
-            rows_as_dicts, system_prompt, model, provider, run_id, user_id
-        )
-        scores = await judge_questions(
-            data,
-            judge_model,
-            provider_judge,
-            scorer_weights,
-            run_id=run_id,
-            user_id=user_id,
-        )
-
-        logger.info("run completed: %s items", len(data))
-        avg_score = sum(s["score"] for s in scores) / len(scores) if scores else 0.0
-        all_responses = data + scores
-        total_prompt = sum(r.get("input_tokens", 0) or 0 for r in all_responses)
-        total_completion = sum(r.get("output_tokens", 0) or 0 for r in all_responses)
-        total_cost = sum(r.get("cost_usd", 0) or 0 for r in all_responses)
-        total_cached = sum(r.get("cached_tokens", 0) or 0 for r in all_responses)
-        total_reasoning = sum(r.get("reasoning_tokens", 0) or 0 for r in all_responses)
-        total_latency = sum(r.get("latency_s", 0.0) or 0.0 for r in all_responses)
-        total_attempts = sum(r.get("attempts", 0) or 0 for r in all_responses)
-        usage_estimated = any(r.get("usage_estimated") for r in all_responses)
-        first_with_price: dict = next(
-            (r for r in all_responses if r.get("input_cost_per_1m") is not None), {}
-        )
-
-        from decimal import Decimal
-
-        token_usage = TokenUsage(
-            run_id=run_id,
-            model=model,
-            provider=provider_name,
-            prompt_tokens=total_prompt,
-            completion_tokens=total_completion,
-            cost_usd=Decimal(str(total_cost)) if total_cost else None,
-            input_cost_per_1m=Decimal(str(first_with_price.get("input_cost_per_1m")))
-            if first_with_price.get("input_cost_per_1m")
-            else None,
-            output_cost_per_1m=Decimal(str(first_with_price.get("output_cost_per_1m")))
-            if first_with_price.get("output_cost_per_1m")
-            else None,
-            cached_tokens=total_cached,
-            reasoning_tokens=total_reasoning,
-            total_latency_s=total_latency,
-            total_attempts=total_attempts,
-            usage_estimated=usage_estimated,
-        )
-
-        with Session(engine) as session:
-            run = session.get(Runs, run_id)
-            if run is None:
-                return
-            run.status = "Completed"
-            run.avg_score = avg_score
-            run.total = len(data)
-            session.add(run)
-            session.add(token_usage)
-            for idx, (row, result, score) in enumerate(
-                zip(rows, data, scores, strict=False)
-            ):
-                session.add(
-                    Results(
-                        run_id=run_id,
-                        idx=idx,
-                        question=row.input,
-                        expected=row.expected,
-                        response=result.get("response"),
-                        score=score["score"],
-                        reason=score["reason"],
-                    )
-                )
-            session.commit()
-    except Exception as e:
-        logger.exception("run failed: %s: %s", type(e).__name__, e)
-        with Session(engine) as session:
-            failed = session.get(Runs, run_id)
-            if failed is not None:
-                failed.status = "Failed"
-                session.add(failed)
-                session.commit()
-    finally:
-        run_id_var.reset(token)
-        await release_concurrent_run(user_id)
 
 
 @router.get("/")

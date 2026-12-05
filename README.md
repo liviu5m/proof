@@ -1,5 +1,12 @@
 # Proof — Self-Hosted LLM Evaluation & Regression Testing
 
+[![CI](https://github.com/liviu5m/proof/actions/workflows/ci.yml/badge.svg)](https://github.com/liviu5m/proof/actions/workflows/ci.yml)
+![backend tests](https://img.shields.io/badge/backend%20tests-310%20passing-brightgreen)
+![backend coverage](https://img.shields.io/badge/backend%20coverage-82%25-brightgreen)
+![frontend tests](https://img.shields.io/badge/frontend%20tests-133%20passing-brightgreen)
+![python](https://img.shields.io/badge/python-3.11%2B-blue)
+![node](https://img.shields.io/badge/node-%3E%3D20-blue)
+
 > *Jest for LLMs. Catch AI regressions before they reach production.*
 
 Proof is a self-hosted, automated evaluation framework for LLM applications. It allows engineering teams to define datasets of test cases, run them against LLM models, grade results using rules and LLM-as-a-Judge, track run history, and compare prompt regressions.
@@ -114,4 +121,31 @@ Start the Next.js frontend:
 cd frontend
 npm install
 npm run dev
+```
+
+Runs execute in a worker. With Redis running, start it alongside the API:
+```bash
+cd backend
+python -m src.worker
+```
+Without Redis the API still runs evaluations in-process, so local use works either way.
+
+---
+
+## 📚 Documentation
+
+- [Docs index](docs/index.md) — quickstart and overview
+- [API reference](docs/api.md) — every endpoint, auth, pagination, errors
+- [Datasets](docs/datasets.md) — CSV format and validation columns
+- [Auth](docs/auth.md) — cookies, Google OAuth, roles
+- [Providers](docs/providers.md) — Gemini / OpenAI / Anthropic / Ollama
+- [Architecture](ARCHITECTURE.md) — request → queue → worker → judge
+- [Security](SECURITY.md) — reporting; [self-audit](docs/security.md)
+- [Decisions](DECISIONS/README.md) — ADRs
+- [Contributing](CONTRIBUTING.md) — setup, checks, commit rules
+
+Load test for the hot list endpoint (needs a live server):
+```bash
+cd backend
+python scripts/load_test.py --email you@example.com --password secret
 ```

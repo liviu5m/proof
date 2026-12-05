@@ -9,7 +9,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from src.config import settings
-from src.db import check_db_connection, supabase
+from src.db import check_db_connection
 from src.deps import get_llm_provider
 from src.logs import request_id as request_id_var
 from src.logs import setup as setup_logging
@@ -21,6 +21,7 @@ from src.routes.provider_credentials import router as providerCredentialsRouter
 from src.routes.runs import router as runsRouter
 from src.routes.user import router as userRouter
 from src.routes.ws import router as wsRouter
+from src.storage import get_storage
 
 load_dotenv()
 
@@ -175,6 +176,7 @@ app.include_router(wsRouter, tags=["ws"])
 def root():
     return "Hello World"
 
+
 @app.get("/healthz")
 def healthz():
     """Liveness probe: confirms application process is running."""
@@ -182,7 +184,7 @@ def healthz():
 
 
 @app.get("/readyz")
-def readyz():
+async def readyz():
     """Readiness probe: verifies DB, storage, and LLM provider reachability."""
     checks = {
         "db": False,
@@ -197,8 +199,7 @@ def readyz():
 
     try:
         if settings.SUPABASE_URL and settings.SUPABASE_SERVICE_ROLE_KEY:
-            supabase.storage.list_buckets()
-            checks["storage"] = True
+            checks["storage"] = await get_storage().health()
         else:
             checks["storage"] = False
     except Exception:

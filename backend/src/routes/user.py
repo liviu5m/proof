@@ -20,7 +20,6 @@ class UpdateRoleRequest(BaseModel):
 @router.get("/jwt")
 def getAuthUser(request: Request, session: SessionDep):
     token = request.cookies.get("jwt")
-    print(token)
     if not token:
         raise HTTPException(status_code=401, detail="Not authenticated")
 

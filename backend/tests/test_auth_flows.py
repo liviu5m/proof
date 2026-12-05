@@ -12,9 +12,7 @@ from src.main import app
 from src.models import EmailVerifications, PasswordResetTokens, RefreshTokens, Users
 from src.utils import create_token, hash_token, hashPassword
 
-ENGINE = create_engine(
-    "sqlite:///./test.db", connect_args={"check_same_thread": False}
-)
+ENGINE = create_engine("sqlite:///./test.db", connect_args={"check_same_thread": False})
 
 
 def _email():
@@ -31,7 +29,9 @@ def _session():
     return Session(ENGINE)
 
 
-def _add_user(email=None, password="password123", verified=True, provider="credentials"):
+def _add_user(
+    email=None, password="password123", verified=True, provider="credentials"
+):
     with _session() as s:
         user = Users(
             email=email or _email(),
@@ -270,9 +270,7 @@ class TestLogout:
         assert resp.status_code == 200
         with _session() as s:
             row = s.exec(
-                select(RefreshTokens).where(
-                    RefreshTokens.token_hash == hash_token(raw)
-                )
+                select(RefreshTokens).where(RefreshTokens.token_hash == hash_token(raw))
             ).first()
             assert row.revoked is True
 
@@ -300,9 +298,7 @@ class TestEmailVerification:
             assert s.get(Users, user.id).verified is True
 
     def test_verify_email_missing_token(self, client):
-        assert (
-            client.post("/api/auth/email-verification", json={}).status_code == 400
-        )
+        assert client.post("/api/auth/email-verification", json={}).status_code == 400
 
     def test_verify_email_unknown_token(self, client):
         resp = client.post("/api/auth/email-verification", json={"token": "bad"})
@@ -367,9 +363,7 @@ class TestResendVerification:
         assert resp.status_code == 200
 
     def test_resend_unknown_user(self, client):
-        resp = client.post(
-            "/api/auth/resend-verification", json={"email": _email()}
-        )
+        resp = client.post("/api/auth/resend-verification", json={"email": _email()})
         assert resp.status_code == 404
 
     def test_resend_already_verified(self, client):
@@ -393,9 +387,7 @@ class TestResendVerification:
 
 class TestPasswordReset:
     def test_request_unknown_email_is_not_enumerated(self, client):
-        resp = client.post(
-            "/api/auth/password-reset/request", json={"email": _email()}
-        )
+        resp = client.post("/api/auth/password-reset/request", json={"email": _email()})
         assert resp.status_code == 200
         assert "If the email exists" in resp.json()["message"]
 
@@ -513,6 +505,19 @@ class TestPasswordReset:
         assert resp.status_code == 400
 
 
+def _patch_httpx(monkeypatch, post, get=None):
+    """Point httpx.AsyncClient at canned responses."""
+    client = MagicMock()
+    client.post = AsyncMock(return_value=post)
+    client.get = AsyncMock(return_value=get)
+    ctx = MagicMock()
+    ctx.__aenter__ = AsyncMock(return_value=client)
+    ctx.__aexit__ = AsyncMock(return_value=False)
+    monkeypatch.setattr(
+        "src.routes.auth.httpx.AsyncClient", MagicMock(return_value=ctx)
+    )
+
+
 class TestGoogleOAuth:
     def test_google_redirects_to_accounts(self, client):
         resp = client.get("/api/auth/google", follow_redirects=False)
@@ -520,38 +525,27 @@ class TestGoogleOAuth:
         assert "accounts.google.com" in resp.headers["location"]
 
     def test_callback_rejects_bad_token_exchange(self, client, monkeypatch):
-        monkeypatch.setattr(
-            "src.routes.auth.requests.post",
-            MagicMock(return_value=MagicMock(status_code=400)),
-        )
+        _patch_httpx(monkeypatch, post=MagicMock(status_code=400))
         resp = client.get("/api/auth/google/callback?code=x", follow_redirects=False)
         assert resp.status_code == 400
 
     def test_callback_rejects_bad_userinfo(self, client, monkeypatch):
-        monkeypatch.setattr(
-            "src.routes.auth.requests.post",
-            MagicMock(return_value=MagicMock(status_code=200, json=lambda: {"access_token": "a"})),
-        )
-        monkeypatch.setattr(
-            "src.routes.auth.requests.get",
-            MagicMock(return_value=MagicMock(status_code=401)),
+        _patch_httpx(
+            monkeypatch,
+            post=MagicMock(status_code=200, json=lambda: {"access_token": "a"}),
+            get=MagicMock(status_code=401),
         )
         resp = client.get("/api/auth/google/callback?code=x", follow_redirects=False)
         assert resp.status_code == 400
 
     def test_callback_creates_google_user(self, client, monkeypatch):
         email = _email()
-        monkeypatch.setattr(
-            "src.routes.auth.requests.post",
-            MagicMock(return_value=MagicMock(status_code=200, json=lambda: {"access_token": "a"})),
-        )
-        monkeypatch.setattr(
-            "src.routes.auth.requests.get",
-            MagicMock(
-                return_value=MagicMock(
-                    status_code=200,
-                    json=lambda: {"email": email, "name": "Google User"},
-                )
+        _patch_httpx(
+            monkeypatch,
+            post=MagicMock(status_code=200, json=lambda: {"access_token": "a"}),
+            get=MagicMock(
+                status_code=200,
+                json=lambda: {"email": email, "name": "Google User"},
             ),
         )
         resp = client.get("/api/auth/google/callback?code=x", follow_redirects=False)
@@ -565,35 +559,23 @@ class TestGoogleOAuth:
     def test_callback_existing_google_user(self, client, monkeypatch):
         email = _email()
         _add_user(email=email, provider="google", password=None)
-        monkeypatch.setattr(
-            "src.routes.auth.requests.post",
-            MagicMock(return_value=MagicMock(status_code=200, json=lambda: {"access_token": "a"})),
-        )
-        monkeypatch.setattr(
-            "src.routes.auth.requests.get",
-            MagicMock(
-                return_value=MagicMock(
-                    status_code=200, json=lambda: {"email": email, "name": "G"}
-                )
-            ),
+        _patch_httpx(
+            monkeypatch,
+            post=MagicMock(status_code=200, json=lambda: {"access_token": "a"}),
+            get=MagicMock(status_code=200, json=lambda: {"email": email, "name": "G"}),
         )
         resp = client.get("/api/auth/google/callback?code=x", follow_redirects=False)
         assert resp.status_code in (302, 307)
 
-    def test_callback_conflicting_provider_redirects_with_error(self, client, monkeypatch):
+    def test_callback_conflicting_provider_redirects_with_error(
+        self, client, monkeypatch
+    ):
         email = _email()
         _add_user(email=email)
-        monkeypatch.setattr(
-            "src.routes.auth.requests.post",
-            MagicMock(return_value=MagicMock(status_code=200, json=lambda: {"access_token": "a"})),
-        )
-        monkeypatch.setattr(
-            "src.routes.auth.requests.get",
-            MagicMock(
-                return_value=MagicMock(
-                    status_code=200, json=lambda: {"email": email, "name": "G"}
-                )
-            ),
+        _patch_httpx(
+            monkeypatch,
+            post=MagicMock(status_code=200, json=lambda: {"access_token": "a"}),
+            get=MagicMock(status_code=200, json=lambda: {"email": email, "name": "G"}),
         )
         resp = client.get("/api/auth/google/callback?code=x", follow_redirects=False)
         assert resp.status_code in (302, 307)

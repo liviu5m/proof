@@ -53,19 +53,14 @@ def _clear_overrides():
     app.dependency_overrides.clear()
 
 
-def _mock_supabase_storage():
-    """Mock Supabase storage upload/download."""
-    mock_supabase = MagicMock()
-    mock_storage = MagicMock()
-    mock_from_ = MagicMock()
-    mock_from_.upload = MagicMock(return_value=None)
-    mock_from_.download = MagicMock(return_value=b"input,expected\nWhat is 2+2?,4\n")
-    mock_from_.create_signed_url = MagicMock(
-        return_value={"signedURL": "http://example.com/signed"}
-    )
-    mock_storage.from_ = MagicMock(return_value=mock_from_)
-    mock_supabase.storage = mock_storage
-    return mock_supabase
+def _fake_storage():
+    """In-memory StorageBackend stand-in."""
+    backend = MagicMock()
+    backend.upload = AsyncMock(return_value=None)
+    backend.download = AsyncMock(return_value=b"input,expected\nWhat is 2+2?,4\n")
+    backend.signed_url = AsyncMock(return_value="http://example.com/signed")
+    backend.health = AsyncMock(return_value=True)
+    return backend
 
 
 # ---- Fixtures ----
@@ -205,13 +200,9 @@ class TestHealthEndpoints:
 
 
 class TestDatasetSuccessPaths:
-    @patch("src.routes.datasets.supabase", new_callable=MagicMock)
-    def test_create_dataset_with_file_upload(self, mock_supabase, authed_client):
-        mock_storage = MagicMock()
-        mock_from_ = MagicMock()
-        mock_from_.upload = MagicMock(return_value=None)
-        mock_storage.from_ = MagicMock(return_value=mock_from_)
-        mock_supabase.storage = mock_storage
+    @patch("src.routes.datasets.get_storage")
+    def test_create_dataset_with_file_upload(self, mock_get_storage, authed_client):
+        mock_get_storage.return_value = _fake_storage()
 
         import io
 
@@ -223,40 +214,25 @@ class TestDatasetSuccessPaths:
         )
         assert response.status_code in [200, 201, 400, 401, 403, 500]
 
-    @patch("src.routes.datasets.supabase", new_callable=MagicMock)
-    def test_get_dataset_with_data(self, mock_supabase, authed_client):
-        mock_storage = MagicMock()
-        mock_from_ = MagicMock()
-        mock_from_.create_signed_url = MagicMock(
-            return_value={"signedURL": "http://example.com/signed"}
-        )
-        mock_storage.from_ = MagicMock(return_value=mock_from_)
-        mock_supabase.storage = mock_storage
+    @patch("src.routes.datasets.get_storage")
+    def test_get_dataset_with_data(self, mock_get_storage, authed_client):
+        mock_get_storage.return_value = _fake_storage()
 
         response = authed_client.get("/api/dataset/1")
         assert response.status_code in [200, 401, 403, 404, 500]
 
-    @patch("src.routes.datasets.supabase", new_callable=MagicMock)
-    def test_delete_dataset_with_data(self, mock_supabase, authed_client):
-        mock_storage = MagicMock()
-        mock_from_ = MagicMock()
-        mock_storage.from_ = MagicMock(return_value=mock_from_)
-        mock_supabase.storage = mock_storage
+    @patch("src.routes.datasets.get_storage")
+    def test_delete_dataset_with_data(self, mock_get_storage, authed_client):
+        mock_get_storage.return_value = _fake_storage()
 
         response = authed_client.delete("/api/dataset/1")
         assert response.status_code in [200, 401, 403, 404, 500]
 
 
 class TestRunsSuccessPaths:
-    @patch("src.routes.runs.supabase", new_callable=MagicMock)
-    def test_create_run_with_existing_dataset(self, mock_supabase, authed_client):
-        mock_storage = MagicMock()
-        mock_from_ = MagicMock()
-        mock_from_.download = MagicMock(
-            return_value=b"input,expected\nWhat is 2+2?,4\n"
-        )
-        mock_storage.from_ = MagicMock(return_value=mock_from_)
-        mock_supabase.storage = mock_storage
+    @patch("src.routes.runs.get_storage")
+    def test_create_run_with_existing_dataset(self, mock_get_storage, authed_client):
+        mock_get_storage.return_value = _fake_storage()
 
         response = authed_client.post(
             "/api/runs/",
